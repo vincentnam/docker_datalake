@@ -11,6 +11,7 @@ from dotenv import load_dotenv
 
 
 from datalake_authclient import get_auth
+from datalake_authclient.datalake_airflow_auth import airflow_auth_blueprint
 from datalake_authclient.datalake_jupyter_auth import jupyter_auth_blueprint
 from datalake_authclient.datalake_notebook import notebook_blueprint
 from datalake_authclient.datalake_sso import sso_blueprint
@@ -41,6 +42,8 @@ app.secret_key = os.getenv("FLASK_SECRET", "dev-insecure-change-me")
 app.register_blueprint(sso_blueprint)
 # JupyterHub local login connector : /auth/jupyter/local
 app.register_blueprint(jupyter_auth_blueprint)
+# Airflow local login connector : /auth/airflow/local (identity + Keystone groups)
+app.register_blueprint(airflow_auth_blueprint)
 # Création des notebooks et authentification SSO depuis leur première cellule.
 app.register_blueprint(notebook_blueprint)
 

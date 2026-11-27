@@ -134,6 +134,7 @@ Change every 'ChangeMe' value and every password before deploying, and never com
 | 'FEDERATED_ROLE' | Role each federated user gets on their own project.                                                                                                                                                                          | FEDERATED_ROLE="bucket_owner" |
 | 'FEDERATED_GROUP' | Keycloak group that gives access to the data lake. A user removed from it is refused at the next login, and their data is kept. | FEDERATED_GROUP="datalake_users" |
 | 'FEDERATED_PROJECT' | Keystone project used by the federation mapping.                                                                                                                                                                             | FEDERATED_PROJECT="federated" |
+| 'SHARED_GROUP_PREFIX' | Prefix of the shared groups. A group named with it shares the Keystone project of the same name. The Keystone bootstrap creates the group and its project for each Keycloak group with this prefix (bundled Keycloak only). Federated users join their groups at each login; local users are added by hand. | SHARED_GROUP_PREFIX="projet-" |
 | 'KEYCLOAK_SAMPLE_USER' | Sample user created in the bundled realm, for development.                                                                                                                                                                   | KEYCLOAK_SAMPLE_USER="datalake-user" |
 | 'KEYCLOAK_SAMPLE_PASSWORD' | Password of the sample user.                                                                                                                                                                                                 | KEYCLOAK_SAMPLE_PASSWORD="ChangeMe_datalake_user" |
 
@@ -164,6 +165,23 @@ Change every 'ChangeMe' value and every password before deploying, and never com
 | 'JUPYTERHUB_FLASK_URL' | Internal Flask URL used by the JupyterHub authenticator. | JUPYTERHUB_FLASK_URL="http://flask-app:5000" |
 | 'JUPYTERHUB_PUBLIC_LOGIN_URL' | Public JupyterHub login URL. Flask redirects there after an SSO login. | JUPYTERHUB_PUBLIC_LOGIN_URL="http://localhost:7000/hub/hub/login" |
 | 'DOCKER_NOTEBOOK_IMAGE' | Image JupyterHub starts for each user's notebook server. | DOCKER_NOTEBOOK_IMAGE="cors_base-notebook:latest" |
+
+### Airflow (Kubernetes platform only)
+
+One shared Airflow with teams (multi-team). A team is a shared group ('SHARED_GROUP_PREFIX'). Its DAGs go in the 'dags' container of its project, and their ids start with '<team>__'. The shared DAGs go in the 'dags' container of 'AIRFLOW_SWIFT_PROJECT'. Task logs go to 'dags/logs/' of the same project. Users log in with their Keystone account, checked by Flask.
+
+| Variable | Description | Example |
+|---|---|---|
+| 'AIRFLOW_ADMIN' | Local Keystone account with Airflow admin rights, created by the Keystone bootstrap with no Keystone role. | AIRFLOW_ADMIN="airflow-admin" |
+| 'AIRFLOW_ADMIN_PASSWORD' | Password of 'AIRFLOW_ADMIN'. | AIRFLOW_ADMIN_PASSWORD="ChangeMe_airflow_admin" |
+| 'AIRFLOW_SWIFT_USER' | Keystone service account of Airflow. It reads the DAGs and writes the task logs, with the member role on 'AIRFLOW_SWIFT_PROJECT' and on every team project. | AIRFLOW_SWIFT_USER="airflow" |
+| 'AIRFLOW_SWIFT_PASSWORD' | Password of 'AIRFLOW_SWIFT_USER'. | AIRFLOW_SWIFT_PASSWORD="ChangeMe_airflow_swift" |
+| 'AIRFLOW_SWIFT_PROJECT' | Keystone project of the shared DAGs. Give the member role on it to the users who write shared DAGs. | AIRFLOW_SWIFT_PROJECT="airflow" |
+| 'AIRFLOW_POSTGRES_PASSWORD' | Password of the PostgreSQL database of Airflow. It goes in a URL: no '@', ':', '/', '?' or '#'. | AIRFLOW_POSTGRES_PASSWORD="ChangeMe_airflow_postgres" |
+| 'AIRFLOW_CHART_VERSION' | Version of the official Apache Airflow chart. | AIRFLOW_CHART_VERSION="1.22.0" |
+| 'AIRFLOW_VERSION' | Airflow version (image tag). 3.4 or later for multi-team. | AIRFLOW_VERSION="3.4.0" |
+| 'AIRFLOW_POSTGRES_VERSION' | Version of the dedicated PostgreSQL image. | AIRFLOW_POSTGRES_VERSION="17" |
+| 'AIRFLOW_POSTGRES_STORAGE_SIZE' | Size of the local disk of this PostgreSQL, in 'fallocate' syntax. | AIRFLOW_POSTGRES_STORAGE_SIZE="5GB" |
 
 ### Kubernetes platform only
 
@@ -228,7 +246,7 @@ WSL is for testing only, not for production.
 
 ### Access the services (Traefik)
 
-Traefik, the Ingress controller bundled with k3s, is the only entry point of the cluster. It listens on 'KUBE_PUBLIC_PORT' (7000, like the docker-compose nginx) and sends every request to the 'nginx-proxy' Service, which routes by path ('/' to the web GUI, '/api/' to Flask, '/hub/' to JupyterHub).
+Traefik, the Ingress controller bundled with k3s, is the only entry point of the cluster. It listens on 'KUBE_PUBLIC_PORT' (7000, like the docker-compose nginx) and sends every request to the 'nginx-proxy' Service, which routes by path ('/' to the web GUI, '/api/' to Flask, '/hub/' to JupyterHub, '/airflow/' to Airflow).
 
 JupyterHub is installed with the official Zero to JupyterHub chart, by k3s itself ('HelmChart' object generated by 'kubernetes/process_zone/jupyter/create_conf.sh', no helm tool needed), in the 'datalake-jupyter' namespace. It uses the Flask authenticator and login templates of 'process_zone/jupyter/'. Chart version, notebook image and sizes are set in the 'KUBERNETES CONF' section of 'conf.env'. Open http://localhost:7000/hub/. The other services ('nginx-proxy' included) are only reachable inside the cluster.
 

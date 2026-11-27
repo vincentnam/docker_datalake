@@ -140,6 +140,7 @@ EOF
 # /hub/ goes to the proxy of the JupyterHub chart (namespace datalake-jupyter). Its address is resolved at each request
 # (resolver + variable) and not once at start : nginx starts even if JupyterHub is missing (/hub/ answers 502 meanwhile),
 # and follows a new IP of proxy-public after a reinstall of the chart.
+# /airflow/ goes to the API server of the Airflow chart (namespace datalake-airflow), resolved the same way.
 cat << 'EOF' > $ACCESS_ZONE_KUBE_PATH/volumes/configmap_nginx_proxy.yml
 apiVersion: v1
 kind: ConfigMap
@@ -211,6 +212,18 @@ data:
             proxy_set_header X-Scheme $scheme;
 
             proxy_buffering off;
+        }
+
+        # 4. Airflow → /airflow/ ([api] base_url .../airflow in the chart : the path is kept as is, no rewrite)
+        location /airflow/ {
+            resolver kube-dns.kube-system.svc.cluster.local valid=10s;
+            set $airflow_upstream http://airflow-api-server.datalake-airflow.svc.cluster.local:8080;
+            proxy_pass $airflow_upstream;
+
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
         }
     }
 EOF

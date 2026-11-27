@@ -1,0 +1,14 @@
+# Template rendu par le -r de start.sh : ${AIRFLOW_DAG_BUNDLES} = le bundle partagé + un bundle par équipe,
+# construit depuis la ligne AIRFLOW_TEAMS=... du log du Job keystone-bootstrap (groupes partagés de Keystone).
+# k3s fusionne ces valeurs avec celles du HelmChart airflow (volumes/helmchart_airflow.yml) et met le chart à jour ;
+# le Job de migration crée alors les nouvelles équipes dans la base (airflow teams sync).
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: airflow                             # même nom que le HelmChart
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    config:
+      dag_processor:
+        dag_bundle_config_list: '${AIRFLOW_DAG_BUNDLES}'

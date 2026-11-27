@@ -1,0 +1,112 @@
+# Template rendu par le -r de start.sh : ${AIRFLOW_POSTGRES_VERSION} et ${AIRFLOW_POSTGRES_STORAGE_REQUEST} viennent de conf.env
+# Base d'Airflow UNIQUEMENT : une base critique n'est jamais partagée (même règle que MariaDB pour Keystone).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: airflow-postgres
+  namespace: datalake-airflow
+  labels:
+    app.kubernetes.io/name: airflow-postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: process-zone
+    app.kubernetes.io/version: "${AIRFLOW_POSTGRES_VERSION}"
+spec:
+  serviceName: airflow-postgres             # headless Service : identité réseau du pod (airflow-postgres-0.airflow-postgres)
+  replicas: 1                               # une seule instance : pas de réplication PostgreSQL
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  persistentVolumeClaimRetentionPolicy:     # supprimer le StatefulSet ne supprime jamais le disque
+    whenDeleted: Retain
+    whenScaled: Retain
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: airflow-postgres
+      app.kubernetes.io/component: database
+  template:
+    metadata:
+      annotations:
+        checksum/config: "${AIRFLOW_POSTGRES_CONF_HASH}"   # empreinte de la conf générée (-r de start.sh) : conf changée = pods remplacés
+      labels:
+        app.kubernetes.io/name: airflow-postgres
+        app.kubernetes.io/component: database
+        app.kubernetes.io/part-of: process-zone
+        app.kubernetes.io/version: "${AIRFLOW_POSTGRES_VERSION}"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999                      # utilisateur « postgres » de l'image officielle (Debian)
+        runAsGroup: 999
+        fsGroup: 999                        # le disque devient accessible en écriture au groupe 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:${AIRFLOW_POSTGRES_VERSION}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POSTGRES_USER           # utilisateur et base créés au premier démarrage
+              value: airflow
+            - name: POSTGRES_DB
+              value: airflow
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: airflow-postgres, key: POSTGRES_PASSWORD}
+            - name: PGDATA                  # sous-dossier du disque : la racine d'un disque ext4 contient lost+found
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - name: postgres
+              containerPort: 5432
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          startupProbe:                     # premier démarrage = initialisation de la base : jusqu'à 5 min
+            exec:
+              command: ["pg_isready", "-U", "airflow", "-d", "airflow"]
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "airflow", "-d", "airflow"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "airflow", "-d", "airflow"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: data                    # le disque (PVC créée par volumeClaimTemplates)
+              mountPath: /var/lib/postgresql/data
+            - name: run                     # socket du serveur
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: run
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        # data : ajouté automatiquement par le StatefulSet à partir de volumeClaimTemplates
+      restartPolicy: Always
+      terminationGracePeriodSeconds: 60     # SIGTERM = arrêt propre : PostgreSQL termine ses transactions avant de s'arrêter
+  volumeClaimTemplates:
+    - metadata:
+        name: data                          # PVC data-airflow-postgres-0, liée à un PV de la classe airflow-postgres-disks
+        labels:
+          app.kubernetes.io/name: airflow-postgres
+          app.kubernetes.io/component: database
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: airflow-postgres-disks
+        resources:
+          requests:
+            storage: ${AIRFLOW_POSTGRES_STORAGE_REQUEST}   # 90 % de AIRFLOW_POSTGRES_STORAGE_SIZE (taille minimale du disque accepté)

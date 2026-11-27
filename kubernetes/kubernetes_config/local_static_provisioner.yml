@@ -53,6 +53,11 @@ data:
       mountDir: /mnt/disks/jupyterhub-disks
       volumeMode: Filesystem
       accessMode: ReadWriteOnce
+    airflow-postgres-disks:
+      hostDir: /mnt/disks/airflow-postgres-disks
+      mountDir: /mnt/disks/airflow-postgres-disks
+      volumeMode: Filesystem
+      accessMode: ReadWriteOnce
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

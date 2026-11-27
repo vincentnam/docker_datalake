@@ -1,0 +1,28 @@
+# La base contient l'état d'Airflow, connexions et variables chiffrées de toutes les équipes comprises : seuls les
+# composants d'Airflow peuvent la joindre (label tier: airflow du chart : scheduler, api-server, dag-processor, triggerer, Jobs).
+# Les pods des tâches (KubernetesExecutor, component: worker) font tourner le code des équipes : exclus, ils passent
+# par l'API d'exécution d'Airflow, jamais par la base.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: airflow-postgres-ingress
+  namespace: datalake-airflow
+  labels:
+    app.kubernetes.io/name: airflow-postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: process-zone
+spec:
+  podSelector:                              # À QUI s'applique la policy : le pod PostgreSQL
+    matchLabels:
+      app.kubernetes.io/name: airflow-postgres
+      app.kubernetes.io/component: database
+  policyTypes: [Ingress]                    # toute entrée non listée ci-dessous est refusée
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              tier: airflow
+            matchExpressions:
+              - {key: component, operator: NotIn, values: [worker]}
+      ports:
+        - {port: 5432}

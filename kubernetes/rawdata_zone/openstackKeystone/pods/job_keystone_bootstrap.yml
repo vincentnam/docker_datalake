@@ -31,6 +31,13 @@ spec:
           image: keystone-bootstrap:${APP_TAG}
           imagePullPolicy: IfNotPresent
           command: ["sh", "/bootstrap_keystone.sh"]
+          env:                              # admin du Keycloak local pour la synchro des groupes partagés : lu dans le Secret
+            - name: KEYCLOAK_ADMIN          # de Keycloak, vu par ce Job seulement (pas par le pod keystone) ; optional : absent
+              valueFrom:                    # quand DEPLOY_KEYCLOAK="false"
+                secretKeyRef: {name: keycloak-env, key: KC_BOOTSTRAP_ADMIN_USERNAME, optional: true}
+            - name: KEYCLOAK_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: keycloak-env, key: KC_BOOTSTRAP_ADMIN_PASSWORD, optional: true}
           envFrom:
             - configMapRef:
                 name: keystone-env
