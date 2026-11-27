@@ -178,7 +178,7 @@ if [ ! -f /var/lib/keystone/.initialized ]; then
 
     keystone-manage bootstrap \
         --bootstrap-password $OS_PASSWORD \
-        --bootstrap-username admin \
+        --bootstrap-username $OS_USERNAME \
         --bootstrap-project-name admin \
         --bootstrap-role-name admin \
         --bootstrap-service-name keystone \

@@ -35,6 +35,16 @@ if [ -z "$SWIFT_PASSWORD" ]; then
   exit 1
 fi
 
+if [ -z "$JUPYTERHUB_ADMIN" ]; then
+  echo "Set the JupyterHub admin username in conf.env file."
+  exit 1
+fi
+
+if [ -z "$JUPYTERHUB_ADMIN_PASSWORD" ]; then
+  echo "Set the JupyterHub admin password in conf.env file."
+  exit 1
+fi
+
 if [ -z "$OIDC_CRYPTO_PASSPHRASE" ]; then
   echo "Set the OIDC crypto passphrase in conf.env file."
   exit 1
@@ -168,6 +178,7 @@ data:
   FEDERATED_PROJECT: "$FEDERATED_PROJECT"
   FEDERATED_ROLE: "$FEDERATED_ROLE"
   IDP_READER_USER: "$IDP_READER_USER"
+  JUPYTERHUB_ADMIN: "$JUPYTERHUB_ADMIN"
 EOF
 
 cat << EOF > $OPENSTACKKEYSTONE_KUBE_PATH/volumes/secret_keystone_env.yml
@@ -186,6 +197,7 @@ stringData:
   KEYCLOAK_CLIENT_SECRET: "$KEYCLOAK_CLIENT_SECRET"
   OIDC_CRYPTO_PASSPHRASE: "$OIDC_CRYPTO_PASSPHRASE"
   IDP_READER_PASSWORD: "$IDP_READER_PASSWORD"
+  JUPYTERHUB_ADMIN_PASSWORD: "$JUPYTERHUB_ADMIN_PASSWORD"
 EOF
 chmod 600 $OPENSTACKKEYSTONE_KUBE_PATH/volumes/secret_keystone_env.yml
 

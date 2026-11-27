@@ -170,6 +170,7 @@ cat << EOF >> docker-compose_datalake.yml
       - keystone_data:/var/lib/keystone
     command: /entrypoint.sh
     environment:
+      - OS_USERNAME=$OS_USERNAME
       - OS_PASSWORD=$OS_PASSWORD
       # --- OIDC federation (consumed by init-keystone.sh / mod_auth_openidc) ---
       - FEDERATION_ENABLED=$FEDERATION_ENABLED
@@ -222,6 +223,8 @@ cat << EOF >> docker-compose_datalake.yml
       - FEDERATED_ROLE=$FEDERATED_ROLE
       - IDP_READER_USER=$IDP_READER_USER
       - IDP_READER_PASSWORD=$IDP_READER_PASSWORD
+      - JUPYTERHUB_ADMIN=$JUPYTERHUB_ADMIN
+      - JUPYTERHUB_ADMIN_PASSWORD=$JUPYTERHUB_ADMIN_PASSWORD
     profiles:
       - datalake
       - frontend

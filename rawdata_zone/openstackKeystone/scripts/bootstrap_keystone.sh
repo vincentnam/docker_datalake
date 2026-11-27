@@ -15,6 +15,10 @@ set -euo pipefail
 : "${SWIFT_PROJECT:=service}"
 : "${SWIFT_ROLE:=admin}"
 : "${REGION:=RegionOne}"
+
+# JupyterHub admin account (admin rights in JupyterHub only, no Keystone role)
+: "${JUPYTERHUB_ADMIN:=jupyterhub-admin}"
+: "${JUPYTERHUB_ADMIN_PASSWORD:=ChangeMe_jupyterhub_admin}"
 echo "SWIFT_PASSWORD : $SWIFT_PASSWORD"
 echo "OS_PASSWORD : $OS_PASSWORD"
 # RBAC model (default roles reused as much as possible)
@@ -114,6 +118,12 @@ ensure_user "$SWIFT_USER" "$SWIFT_PASSWORD"
 
 echo "Ensuring role '$SWIFT_ROLE' on project '$SWIFT_PROJECT' for user '$SWIFT_USER'"
 openstack role add --project "$SWIFT_PROJECT" --user "$SWIFT_USER" "$SWIFT_ROLE" || true
+
+# JupyterHub admin : no role, Flask only checks its password (unscoped token) for the hub login.
+# ensure_user never changes the password of an existing user : set again so conf.env stays the reference.
+echo "Ensuring JupyterHub admin user '$JUPYTERHUB_ADMIN'"
+ensure_user "$JUPYTERHUB_ADMIN" "$JUPYTERHUB_ADMIN_PASSWORD"
+openstack user set --password "$JUPYTERHUB_ADMIN_PASSWORD" "$JUPYTERHUB_ADMIN"
 
 echo "Ensuring object-store service exists"
 # Created only if missing, never deleted : "service create" never fails on a duplicate, so an
