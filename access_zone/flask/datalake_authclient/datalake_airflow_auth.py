@@ -1,14 +1,118 @@
-"""Connecteur d'authentification entre Flask et Airflow."""
+"""Connecteur d'authentification entre Flask et Airflow.
 
+Deux chemins, qui renvoient tous les deux l'identité et les groupes du user :
+- login local : POST /auth/airflow/local (compte Keystone local, groupes lus
+  dans Keystone) ;
+- SSO : le callback SSO (datalake_sso.py) donne au navigateur un ticket à usage
+  unique avec les groupes Keycloak du user, l'auth manager d'Airflow l'échange
+  sur POST /auth/airflow/ticket.
+"""
+
+import json
 import os
+import secrets
+import sqlite3
+import time
 
 import requests
 from flask import Blueprint, current_app, jsonify, request
 
 from . import AuthenticationBackendError, AuthenticationRejected, get_auth
+from .datalake_jupyter_auth import JupyterTicketStore
 
 
 airflow_auth_blueprint = Blueprint("airflow_auth", __name__)
+
+
+class AirflowTicketStore(JupyterTicketStore):
+    """Tickets SSO à usage unique d'Airflow.
+
+    Même principe que les tickets de JupyterHub (valeur opaque, durée courte,
+    une seule validation, seul le hash est stocké), avec en plus les groupes du
+    user : ses équipes Airflow. Table à part, le parcours JupyterHub ne change
+    pas.
+    """
+
+    def _connect(self):
+        connection = sqlite3.connect(self.database_path, timeout=5)
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS airflow_sso_tickets (
+                digest TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                username TEXT NOT NULL,
+                groups_json TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            )
+            """
+        )
+        return connection
+
+    def issue(self, user_id, username, groups):
+        ticket = secrets.token_urlsafe(32)
+        current_timestamp = int(time.time())
+
+        with self._connect() as connection:
+            connection.execute(
+                "DELETE FROM airflow_sso_tickets WHERE expires_at < ?",
+                (current_timestamp,),
+            )
+            connection.execute(
+                """
+                INSERT INTO airflow_sso_tickets
+                    (digest, user_id, username, groups_json, expires_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    self._hash_ticket(ticket),
+                    user_id,
+                    username,
+                    json.dumps(groups),
+                    current_timestamp + self.validity_seconds,
+                ),
+            )
+
+        return ticket
+
+    def redeem(self, ticket):
+        """Consomme le ticket dans une transaction pour empêcher le rejeu."""
+        current_timestamp = int(time.time())
+        ticket_hash = self._hash_ticket(ticket)
+        connection = self._connect()
+
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            ticket_record = connection.execute(
+                """
+                SELECT user_id, username, groups_json, expires_at
+                FROM airflow_sso_tickets
+                WHERE digest = ?
+                """,
+                (ticket_hash,),
+            ).fetchone()
+            connection.execute(
+                """
+                DELETE FROM airflow_sso_tickets
+                WHERE digest = ? OR expires_at < ?
+                """,
+                (ticket_hash, current_timestamp),
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+        if ticket_record is None or ticket_record[3] < current_timestamp:
+            return None
+
+        return {
+            "id": ticket_record[0],
+            "username": ticket_record[1],
+            "source": "keystone_sso",
+            "groups": json.loads(ticket_record[2]),
+        }
 
 
 def _list_user_groups(user_id, keystone_token):
@@ -82,4 +186,32 @@ def airflow_local_login():
             "source": "keystone_local",
             "groups": groups,
         },
+    }), 200
+
+
+@airflow_auth_blueprint.route("/auth/airflow/ticket", methods=["POST"])
+def airflow_ticket_login():
+    """Échange un ticket SSO contre l'identité et les groupes attendus par Airflow."""
+    request_payload = request.get_json(silent=True) or {}
+    ticket = request_payload.get("ticket")
+
+    if not isinstance(ticket, str) or not ticket or len(ticket) > 512:
+        return jsonify({"error": "Invalid or expired ticket"}), 401
+
+    # Le ticket est consommé ici, il ne peut pas être rejoué ensuite.
+    try:
+        authenticated_user = AirflowTicketStore().redeem(ticket)
+    except Exception as exception:
+        current_app.logger.exception(
+            "Could not redeem an Airflow SSO ticket: %s",
+            type(exception).__name__,
+        )
+        return jsonify({"error": "Authentication service unavailable"}), 503
+
+    if authenticated_user is None:
+        return jsonify({"error": "Invalid or expired ticket"}), 401
+
+    return jsonify({
+        "authenticated": True,
+        "user": authenticated_user,
     }), 200

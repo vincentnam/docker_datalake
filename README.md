@@ -134,7 +134,7 @@ Change every 'ChangeMe' value and every password before deploying, and never com
 | 'FEDERATED_ROLE' | Role each federated user gets on their own project.                                                                                                                                                                          | FEDERATED_ROLE="bucket_owner" |
 | 'FEDERATED_GROUP' | Keycloak group that gives access to the data lake. A user removed from it is refused at the next login, and their data is kept. | FEDERATED_GROUP="datalake_users" |
 | 'FEDERATED_PROJECT' | Keystone project used by the federation mapping.                                                                                                                                                                             | FEDERATED_PROJECT="federated" |
-| 'SHARED_GROUP_PREFIX' | Prefix of the shared groups. A group named with it shares the Keystone project of the same name. The Keystone bootstrap creates the group and its project for each Keycloak group with this prefix (bundled Keycloak only). Federated users join their groups at each login; local users are added by hand. | SHARED_GROUP_PREFIX="projet-" |
+| 'SHARED_GROUP_PREFIX' | Prefix of the shared groups. A group named with it shares the Keystone project of the same name. The Keystone bootstrap creates the group and its project for each Keycloak group with this prefix (bundled Keycloak only). Federated users join their groups at each login; local users are added by hand. | SHARED_GROUP_PREFIX="airflow-" |
 | 'KEYCLOAK_SAMPLE_USER' | Sample user created in the bundled realm, for development.                                                                                                                                                                   | KEYCLOAK_SAMPLE_USER="datalake-user" |
 | 'KEYCLOAK_SAMPLE_PASSWORD' | Password of the sample user.                                                                                                                                                                                                 | KEYCLOAK_SAMPLE_PASSWORD="ChangeMe_datalake_user" |
 
@@ -168,7 +168,7 @@ Change every 'ChangeMe' value and every password before deploying, and never com
 
 ### Airflow (Kubernetes platform only)
 
-One shared Airflow with teams (multi-team). A team is a shared group ('SHARED_GROUP_PREFIX'). Its DAGs go in the 'dags' container of its project, and their ids start with '<team>__'. The shared DAGs go in the 'dags' container of 'AIRFLOW_SWIFT_PROJECT'. Task logs go to 'dags/logs/' of the same project. Users log in with their Keystone account, checked by Flask.
+One shared Airflow with teams (multi-team). A team is a shared group ('SHARED_GROUP_PREFIX'). Its DAGs go in the 'dags' container of its project, and their ids start with '<team>__'. The shared DAGs go in the 'dags' container of 'AIRFLOW_SWIFT_PROJECT'. Task logs go to 'dags/logs/' of the same project. Users log in with their local Keystone account, or by SSO when the federation is on (button on the Airflow login page). Flask checks the user and returns their groups : the teams of a user are their shared groups (Keycloak groups for SSO, read in the ID token : the "groups" mapper of the Keycloak client must add them to the ID token). Only the local account 'AIRFLOW_ADMIN' is admin.
 
 | Variable | Description | Example |
 |---|---|---|

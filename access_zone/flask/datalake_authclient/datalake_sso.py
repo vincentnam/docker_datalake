@@ -5,12 +5,15 @@ Flask conserve le secret du client OpenID Connect et orchestre le flux :
 1. le navigateur est redirigé vers l'Identity Provider par Keycloak ;
 2. Flask échange le code d'autorisation contre les tokens Keycloak ;
 3. le token Keycloak est échangé contre un token Keystone fédéré ;
-4. l'utilisateur est renvoyé vers la Web GUI ou JupyterHub.
+4. l'utilisateur est renvoyé vers la Web GUI, JupyterHub ou Airflow.
 
-La Web GUI reçoit un token Keystone. JupyterHub reçoit uniquement un ticket
-temporaire à usage unique qu'il échange ensuite auprès de Flask.
+La Web GUI reçoit un token Keystone. JupyterHub et Airflow reçoivent uniquement
+un ticket temporaire à usage unique qu'ils échangent ensuite auprès de Flask
+(celui d'Airflow porte aussi les groupes Keycloak du user : ses équipes).
 """
 
+import base64
+import json
 import os
 import secrets
 import time
@@ -21,11 +24,17 @@ from flask import Blueprint, current_app, jsonify, redirect, request, session
 from keystoneauth1 import session as keystone_authentication_session
 from keystoneauth1.identity.v3 import OidcAccessToken, Token
 
+from .datalake_airflow_auth import AirflowTicketStore
 from .datalake_jupyter_auth import JupyterTicketStore
 from .datalake_notebook import NotebookAuthenticationStore
 
 
 sso_blueprint = Blueprint("sso", __name__)
+
+# Chemin public de Airflow ([api] base_url = WEB_GUI_URL/airflow) et page de son
+# auth manager qui reçoit le ticket SSO.
+AIRFLOW_PATH = "/airflow/"
+AIRFLOW_SSO_PATH = "/airflow/auth/sso"
 
 # Evite de redemander la liste à Keystone à chaque affichage du login.
 _IDENTITY_PROVIDER_CACHE_DURATION_SECONDS = 60
@@ -246,6 +255,41 @@ def _get_safe_jupyterhub_next_path(requested_path):
     return "/hub/"
 
 
+def _get_safe_airflow_next_path(requested_path):
+    """Accepte uniquement une redirection interne au préfixe Airflow."""
+    # Même règle que pour JupyterHub : pas d'URL complète, pas de redirection
+    # ouverte.
+    if (
+        isinstance(requested_path, str)
+        and requested_path.startswith(AIRFLOW_PATH)
+        and not requested_path.startswith("//")
+    ):
+        return requested_path
+    return AIRFLOW_PATH
+
+
+def _get_groups_from_identity_token(identity_token):
+    """Retourne le claim groups du token d'identité Keycloak.
+
+    Le claim vient du mapper "groups" du client Keycloak (token d'identité,
+    noms sans chemin), le même que celui de la règle de mapping de Keystone.
+    Le token a été reçu par Flask directement du token endpoint de Keycloak,
+    jamais par le navigateur : on lit son contenu sans revérifier la signature.
+    """
+    if not identity_token:
+        return []
+    try:
+        encoded_claims = identity_token.split(".")[1]
+        encoded_claims += "=" * (-len(encoded_claims) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(encoded_claims))
+    except (IndexError, ValueError) as exception:
+        raise RuntimeError("Keycloak returned an invalid identity token") from exception
+    groups = claims.get("groups", [])
+    if not isinstance(groups, list):
+        return []
+    return [group for group in groups if isinstance(group, str)]
+
+
 def _redirect_to_web_gui(configuration, url_fragment):
     return redirect(f"{configuration['web_gui_url']}/#{url_fragment}")
 
@@ -262,6 +306,16 @@ def _redirect_to_authentication_client(
         })
         return redirect(
             f"{configuration['jupyterhub_login_url']}"
+            f"?{query_parameters}#{url_fragment}"
+        )
+    if authentication_client == "airflow":
+        # Le ticket (ou l'erreur) reste dans le fragment, comme pour JupyterHub :
+        # il n'est envoyé à aucun serveur ni écrit dans les logs d'accès.
+        query_parameters = urlencode({
+            "next": _get_safe_airflow_next_path(next_path),
+        })
+        return redirect(
+            f"{configuration['web_gui_url']}{AIRFLOW_SSO_PATH}"
             f"?{query_parameters}#{url_fragment}"
         )
     if authentication_client == "notebook":
@@ -432,7 +486,7 @@ def logout_sso_session():
 
 @sso_blueprint.route("/auth/login", methods=["GET"])
 def start_sso_login():
-    """Démarre le flux SSO pour la Web GUI ou JupyterHub."""
+    """Démarre le flux SSO pour la Web GUI, JupyterHub ou Airflow."""
     default_configuration = _get_sso_configuration()
     if not is_sso_enabled(default_configuration):
         return jsonify({"error": "SSO is not enabled"}), 404
@@ -448,7 +502,7 @@ def start_sso_login():
         }), 404
 
     authentication_client = request.args.get("client", "web_gui")
-    if authentication_client not in {"web_gui", "jupyterhub", "notebook"}:
+    if authentication_client not in {"web_gui", "jupyterhub", "airflow", "notebook"}:
         return jsonify({
             "error": f"Unknown authentication client '{authentication_client}'",
         }), 400
@@ -461,6 +515,8 @@ def start_sso_login():
     session["oidc_login_client"] = authentication_client
     if authentication_client == "jupyterhub":
         next_path = _get_safe_jupyterhub_next_path(request.args.get("next"))
+    elif authentication_client == "airflow":
+        next_path = _get_safe_airflow_next_path(request.args.get("next"))
     elif authentication_client == "notebook":
         next_path = request.args.get("request_id", "")
         if not NotebookAuthenticationStore().exists(next_path):
@@ -598,6 +654,40 @@ def handle_sso_callback():
                 authentication_client,
                 next_path,
                 urlencode({"flask_ticket": jupyterhub_ticket}),
+            )
+
+        if authentication_client == "airflow":
+            # Même pont que JupyterHub. Le ticket porte en plus les groupes
+            # Keycloak du user : l'auth manager d'Airflow en tire ses équipes
+            # (groupes partagés). Keystone ne stocke pas les groupes d'un user
+            # fédéré, on les lit donc dans le token d'identité Keycloak.
+            user_id = keystone_access_information.user_id
+            username = keystone_access_information.username
+            if not user_id or not username:
+                raise RuntimeError(
+                    "Keystone did not return a federated user identity"
+                )
+
+            airflow_ticket = AirflowTicketStore().issue(
+                user_id,
+                username,
+                _get_groups_from_identity_token(keycloak_tokens.get("id_token")),
+            )
+            try:
+                _revoke_keystone_token(
+                    configuration,
+                    unscoped_keystone_token,
+                )
+            except Exception:
+                current_app.logger.warning(
+                    "Could not revoke the temporary Airflow Keystone token"
+                )
+
+            return _redirect_to_authentication_client(
+                configuration,
+                authentication_client,
+                next_path,
+                urlencode({"flask_ticket": airflow_ticket}),
             )
 
         # La Web GUI et le notebook ont besoin d'un token Keystone scopé sur
