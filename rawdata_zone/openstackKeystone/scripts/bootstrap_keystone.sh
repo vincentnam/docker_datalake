@@ -50,7 +50,7 @@ echo "OS_PASSWORD : $OS_PASSWORD"
 : "${FEDERATED_PROJECT:=federated}"
 : "${FEDERATED_ROLE:=member}"
 # Shared groups : Keycloak groups "<prefix><name>" copied into Keystone (group + project)
-: "${SHARED_GROUP_PREFIX:=projet-}"
+: "${SHARED_GROUP_PREFIX:=airflow-}"
 : "${DEPLOY_KEYCLOAK:=true}"
 : "${KEYCLOAK_URL:=http://keycloak:8080}"
 : "${KEYCLOAK_REALM:=datalake}"

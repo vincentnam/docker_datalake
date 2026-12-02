@@ -6,7 +6,7 @@ the Swift URL of this project. The service account has the member role on the
 Airflow project and on every shared project (synced groups).
 
     <AIRFLOW_SWIFT_PROJECT>/dags/   shared DAGs (no team)
-    projet-<x>/dags/                DAGs of the team projet-<x>
+    airflow-<x>/dags/                DAGs of the team airflow-<x>
     .../dags/logs/                  task logs of these DAGs, written by Airflow
 """
 
@@ -47,7 +47,7 @@ def project_of_dag(dag_id):
 
     The DAG ids of a team start with "<team>__" (airflow_local_settings.dag_policy).
     """
-    prefix = os.environ.get("SHARED_GROUP_PREFIX", "projet-")
+    prefix = os.environ.get("SHARED_GROUP_PREFIX", "airflow-")
     if dag_id and dag_id.startswith(prefix) and "__" in dag_id:
         return dag_id.split("__", 1)[0]
     return os.environ.get("AIRFLOW_SWIFT_PROJECT", "airflow")

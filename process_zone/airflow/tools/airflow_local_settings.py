@@ -15,7 +15,7 @@ from airflow.exceptions import AirflowClusterPolicyViolation
 
 
 def dag_policy(dag):
-    prefix = os.environ.get("SHARED_GROUP_PREFIX", "projet-")
+    prefix = os.environ.get("SHARED_GROUP_PREFIX", "airflow-")
     try:
         # Swift bundles live in <bundle storage>/<bundle name>/dags/...
         bundle_name = Path(dag.fileloc).resolve().relative_to(get_bundle_storage_root_path().resolve()).parts[0]

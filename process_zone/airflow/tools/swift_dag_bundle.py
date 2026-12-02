@@ -2,8 +2,8 @@
 
 One bundle per Swift project, declared in [dag_processor] dag_bundle_config_list :
     {"name": "shared", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project": "airflow"}}
-    {"name": "projet-x", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project": "projet-x"},
-     "team_name": "projet-x"}
+    {"name": "airflow-x", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project": "airflow-x"},
+     "team_name": "airflow-x"}
 A team bundle has the name of its team (airflow_local_settings.dag_policy reads it from the path).
 """
 

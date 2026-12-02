@@ -126,7 +126,7 @@ print("🔄 Synchronisation Keycloak → OpenStack...")
 
 for group in keycloak_admin.get_groups():
     name = group['name']
-    if not name.startswith("projet-"):
+    if not name.startswith("airflow-"):
         continue
 
     # Projet
