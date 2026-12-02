@@ -1,0 +1,24 @@
+# What Flask can do in datalake-apps : create the apps, list them, start / stop them (replicas 1 / 0),
+# read their pods (why an app does not start : image not found, image running as root, crash...).
+# No delete : an app is stopped, never removed (removal later, with the --hard-reset option).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: flask-app-apps
+  namespace: datalake-apps
+  labels:
+    app.kubernetes.io/name: flask-app
+    app.kubernetes.io/part-of: access-zone
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "create"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]

@@ -141,6 +141,8 @@ EOF
 # (resolver + variable) and not once at start : nginx starts even if JupyterHub is missing (/hub/ answers 502 meanwhile),
 # and follows a new IP of proxy-public after a reinstall of the chart.
 # /airflow/ goes to the API server of the Airflow chart (namespace datalake-airflow), resolved the same way.
+# /apps/<app>/ goes to the Service <app> of the users applications (namespace datalake-apps, port 8080), resolved the same way :
+# a new app is reached without reloading nginx. No URI in proxy_pass : the app gets /apps/<app>/... as is (DATALAKE_APP_PATH).
 cat << 'EOF' > $ACCESS_ZONE_KUBE_PATH/volumes/configmap_nginx_proxy.yml
 apiVersion: v1
 kind: ConfigMap
@@ -224,6 +226,25 @@ data:
             proxy_set_header X-Real-IP $remote_addr;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
             proxy_set_header X-Forwarded-Proto $scheme;
+        }
+
+        # 5. Applications des utilisateurs → /apps/<app>/ (Service <app> du namespace datalake-apps, port 8080)
+        # Regex between quotes : without them, nginx reads the { } of {0,62} as a block and refuses the conf
+        location ~ "^/apps/(?<app>[a-z][a-z0-9-]{0,62})/" {
+            resolver kube-dns.kube-system.svc.cluster.local valid=10s;
+            proxy_pass http://$app.datalake-apps.svc.cluster.local:8080;
+
+            # Websockets (Streamlit, Shiny)
+            proxy_http_version 1.1;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection "upgrade";
+
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+
+            proxy_buffering off;
         }
     }
 EOF

@@ -1,5 +1,6 @@
 // src/components/ListBuckets.js
 import React, { useEffect, useState, useCallback, useMemo } from "react";
+import { Link } from "react-router-dom";
 import { getBuckets, removeBucket } from "../utils/s3client";
 import { getActiveProject, getAuthData } from "../utils/authUtils";
 import { DataTable } from "primereact/datatable";
@@ -209,7 +210,10 @@ const ListBuckets = () => {
           </div>
 
           {/* Apps */}
-          <div className="p-10 bg-white rounded-[2rem] border border-gray-100 shadow-lg flex flex-col items-center text-center group hover:border-purple-200 transition-all">
+          <Link
+            to="/applications"
+            className="p-10 bg-white rounded-[2rem] border border-gray-100 shadow-lg flex flex-col items-center text-center group hover:border-purple-200 transition-all"
+          >
             <div className="p-4 bg-purple-50 rounded-2xl mb-4 group-hover:scale-110 transition-transform">
               <Globe className="w-8 h-8 text-purple-500" />
             </div>
@@ -219,10 +223,10 @@ const ListBuckets = () => {
             <p className="text-sm text-gray-400 mt-2 font-medium">
               Déploiement Shiny, Streamlit & Dash
             </p>
-            <span className="mt-4 px-3 py-1 bg-gray-100 text-[10px] font-black text-gray-400 rounded-full uppercase tracking-widest">
-              Bientôt disponible
+            <span className="mt-4 px-3 py-1 bg-purple-50 text-[10px] font-black text-purple-600 rounded-full uppercase tracking-widest">
+              Ouvrir
             </span>
-          </div>
+          </Link>
         </div>
       </div>
 

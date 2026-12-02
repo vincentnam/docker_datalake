@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 // Ajout de Database dans les imports lucide-react
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { LogOut, Server, Menu, X, ChevronDown, Database } from "lucide-react";
+import { LogOut, Server, Menu, X, ChevronDown, Database, Globe } from "lucide-react";
 import {
   getAuthData,
   getActiveProject,
@@ -114,6 +114,13 @@ const Header = () => {
               >
                 <Database size={16} />
                 <span>Accueil</span>
+              </Link>
+              <Link
+                to="/applications"
+                className="flex items-center gap-2 px-3 py-2 bg-white/10 hover:bg-white/20 rounded-xl text-white text-sm font-semibold transition-all border border-white/10"
+              >
+                <Globe size={16} />
+                <span>Applications</span>
               </Link>
               <div className="h-6 w-[1px] bg-white/20 mx-1" />{" "}
               {/* Séparateur visuel */}

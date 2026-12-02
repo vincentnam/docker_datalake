@@ -29,6 +29,7 @@ spec:
         app.kubernetes.io/part-of: access-zone
         app.kubernetes.io/version: "${APP_TAG}"
     spec:
+      serviceAccountName: flask-app         # créé avec les applications (kubernetes/process_zone/apps/rbac) : droits dans datalake-apps
       securityContext:
         runAsNonRoot: true
         runAsUser: 55556                    # utilisateur « flask » de l'image (kubernetes/access_zone/flask/Dockerfile)

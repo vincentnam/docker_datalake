@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 
 from datalake_authclient import get_auth
 from datalake_authclient.datalake_airflow_auth import airflow_auth_blueprint
+from datalake_authclient.datalake_apps import create_apps_blueprint
 from datalake_authclient.datalake_jupyter_auth import jupyter_auth_blueprint
 from datalake_authclient.datalake_notebook import notebook_blueprint
 from datalake_authclient.datalake_sso import sso_blueprint
@@ -52,6 +53,8 @@ KEYSTONE_URL = os.getenv("KEYSTONE_URL", "http://keystone:5000/v3")
 S3_ENDPOINT = os.getenv("S3_ENDPOINT", "http://10.5.10.1:8080")
 AUTHENTICATION_BACKEND = os.getenv("AUTHENTICATION_BACKEND","openstack").lower()
 authentication_client = get_auth(AUTHENTICATION_BACKEND)
+# Applications of the users (Kubernetes only) : /apps, /apps/<app>/scale
+app.register_blueprint(create_apps_blueprint(authentication_client.login_required))
 
 print(authentication_client)
 
