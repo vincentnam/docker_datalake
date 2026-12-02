@@ -69,17 +69,11 @@ const ProjectAdministration = ({ projectName, showSuccess, showError }) => {
     }
   }, [projectName, showError]);
 
+  // No "projectChanged" listener here : ListBuckets mounts a new panel at each project
+  // change (key = project name), or none without an admin role. A listener would fire
+  // before that, with the previous project name and the new token (HTTP 403 on /users).
   useEffect(() => {
     loadAdminData();
-  }, [loadAdminData]);
-
-  useEffect(() => {
-    const onProjectChanged = () => {
-      loadAdminData();
-      closeRoleEditor();
-    };
-    window.addEventListener("projectChanged", onProjectChanged);
-    return () => window.removeEventListener("projectChanged", onProjectChanged);
   }, [loadAdminData]);
 
   const handleAddUser = async () => {

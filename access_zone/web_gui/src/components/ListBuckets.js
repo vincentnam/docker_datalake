@@ -20,6 +20,11 @@ import {
   ShieldCheck,
 } from "lucide-react";
 
+// Keystone policy (policy.yaml) : only these roles in the current project may list
+// its members, the users and the roles. The other members (e.g. "member" of a shared
+// group project) would only get HTTP 403 : the administration panel is not shown to them.
+const PROJECT_ADMIN_ROLES = ["admin", "bucket_owner", "bucket_admin"];
+
 const ListBuckets = () => {
   const [buckets, setBuckets] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -175,11 +180,15 @@ const ListBuckets = () => {
           </DataTable>
         </div>
 
-        <ProjectAdministration
-          projectName={projectData.name}
-          showSuccess={showSuccess}
-          showError={showError}
-        />
+        {projectData.roles.some((role) => PROJECT_ADMIN_ROLES.includes(role)) && (
+          // key : new panel at each project change, no list left from the previous project
+          <ProjectAdministration
+            key={projectData.name}
+            projectName={projectData.name}
+            showSuccess={showSuccess}
+            showError={showError}
+          />
+        )}
 
         {/* 2. SECTION CALCUL & APPS (Placeholders) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
