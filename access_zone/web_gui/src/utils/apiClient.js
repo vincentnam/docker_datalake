@@ -80,6 +80,27 @@ export const loginWithToken = async ({ token, project, projectId }) => {
   return data;
 };
 
+// Change the project of the current Keystone token, without password (SSO
+// users have none). Returns { token, project, project_id } : the new token is
+// then passed to loginWithToken to get the usual auth payload.
+export const rescopeToken = async ({ token, projectId, project }) => {
+  const response = await fetch(`${API_BASE_URL}/auth/rescope`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ project_id: projectId, project }),
+  });
+
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.error || 'Echec du changement de projet');
+  }
+
+  return data;
+};
+
 // Log out : ask the API to REVOKE the current Keystone token server-side so it
 // can no longer be used, in addition to clearing the local browser state.
 // Best-effort : never block the UI logout on a network/revocation error.

@@ -12,7 +12,13 @@ import {
   setActiveProject,
   clearAuthData,
 } from "../utils/authUtils";
-import { loginWithCredentials, logout, getSsoLogoutUrl } from "../utils/apiClient";
+import {
+  loginWithCredentials,
+  loginWithToken,
+  rescopeToken,
+  logout,
+  getSsoLogoutUrl,
+} from "../utils/apiClient";
 
 const Header = () => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -40,7 +46,9 @@ const Header = () => {
     if (!nextProject || nextProject === activeProject) return;
 
     const credentials = getSessionCredentials();
-    if (!credentials?.username || !credentials?.password) {
+    const hasPassword = Boolean(credentials?.username && credentials?.password);
+    const currentToken = getAuthData()?.access_token;
+    if (!hasPassword && !currentToken) {
       clearAuthData();
       navigate("/");
       return;
@@ -48,11 +56,27 @@ const Header = () => {
 
     setIsSwitchingProject(true);
     try {
-      const refreshedAuthData = await loginWithCredentials({
-        username: credentials.username,
-        password: credentials.password,
-        project: nextProject,
-      });
+      let refreshedAuthData;
+      if (hasPassword) {
+        refreshedAuthData = await loginWithCredentials({
+          username: credentials.username,
+          password: credentials.password,
+          project: nextProject,
+        });
+      } else {
+        // SSO : no password, the API changes the project of the current token
+        const nextProjectId = projects.find((p) => p.name === nextProject)?.id;
+        const rescoped = await rescopeToken({
+          token: currentToken,
+          projectId: nextProjectId,
+          project: nextProject,
+        });
+        refreshedAuthData = await loginWithToken({
+          token: rescoped.token,
+          project: rescoped.project,
+          projectId: rescoped.project_id,
+        });
+      }
 
       setAuthData(refreshedAuthData);
       setActiveProject(nextProject);

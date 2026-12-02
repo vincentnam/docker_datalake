@@ -2,6 +2,7 @@ import json
 import os
 from functools import wraps
 
+import requests
 from flask import request, g, jsonify
 import flask
 
@@ -164,15 +165,24 @@ class OpenstackSDKAuthClient(AuthenticationClient):
 
 
         try:
-            projects = list(conn.identity.user_projects(user_dict["id"]))
+            # /auth/projects : projets que le token du user peut atteindre, y
+            # compris ceux donnés par un groupe fédéré. Cette appartenance est
+            # recalculée à chaque token et jamais stockée dans Keystone : elle
+            # n'apparaît donc pas dans /users/{id}/projects.
+            response = requests.get(
+                f"{self.KEYSTONE_URL.rstrip('/')}/auth/projects",
+                headers={"X-Auth-Token": user_dict["access_token"]},
+                timeout=10,
+            )
+            response.raise_for_status()
             user_dict["projects"] = [
                 {
-                    "id": p.id,
-                    "name": p.name,
-                    "description": getattr(p, 'description', None),
-                    "enabled": p.is_enabled
+                    "id": p["id"],
+                    "name": p["name"],
+                    "description": p.get("description"),
+                    "enabled": p.get("enabled", True)
                 }
-                for p in projects
+                for p in response.json().get("projects", [])
             ]
         except Exception as e:
             self.current_app.logger.warning(f"Failed to fetch projects (check Keystone policy): {e}")

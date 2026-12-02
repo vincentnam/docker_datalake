@@ -457,6 +457,63 @@ def revoke_authentication_token():
     return jsonify({"revoked": token_was_revoked}), 200
 
 
+@sso_blueprint.route("/auth/rescope", methods=["POST"])
+def rescope_authentication_token():
+    """Change le projet du token Keystone du client, sans mot de passe.
+
+    Sert au changement de projet de la Web GUI pour les users SSO, qui n'ont
+    pas de mot de passe à renvoyer. Keystone le fait nativement : nouvelle
+    authentification par la méthode token avec un autre scope. L'ancien token
+    n'est pas révoqué, il expire seul (comme après un changement de projet
+    d'un compte local).
+    """
+    configuration = _get_sso_configuration()
+    keystone_token = _extract_keystone_token_from_request()
+    request_payload = request.get_json(silent=True) or {}
+    project_id = request_payload.get("project_id")
+    project_name = request_payload.get("project")
+    if not keystone_token or not (project_id or project_name):
+        return jsonify({"error": "Token and project expected"}), 400
+
+    try:
+        # Seuls les projets que ce token peut atteindre (groupes fédérés
+        # compris). Le nom est résolu en id : il n'est unique que dans son
+        # domaine.
+        available_projects = _list_keystone_projects(
+            configuration["keystone_url"],
+            keystone_token,
+        )
+        target_project = next(
+            (
+                available_project
+                for available_project in available_projects
+                if available_project.get("id") == project_id
+                or (not project_id and available_project.get("name") == project_name)
+            ),
+            None,
+        )
+        if target_project is None:
+            return jsonify({"error": "Project not available"}), 403
+
+        scoped_authentication = Token(
+            auth_url=configuration["keystone_url"],
+            token=keystone_token,
+            project_id=target_project["id"],
+        )
+        scoped_keystone_token = keystone_authentication_session.Session(
+            auth=scoped_authentication
+        ).get_token()
+    except Exception:
+        current_app.logger.exception("Token rescope failed")
+        return jsonify({"error": "Invalid or expired token"}), 401
+
+    return jsonify({
+        "token": scoped_keystone_token,
+        "project": target_project["name"],
+        "project_id": target_project["id"],
+    }), 200
+
+
 @sso_blueprint.route("/auth/logout", methods=["GET"])
 def logout_sso_session():
     """Ferme la session Keycloak puis redirige vers la Web GUI."""
