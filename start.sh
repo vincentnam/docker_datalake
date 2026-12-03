@@ -493,12 +493,14 @@ elif [ "$PLATFORM" = "kubernetes" ]; then
     ###################################
     # Before the REST API : its pods run with the ServiceAccount flask-app (rbac/), and read apps-settings (volumes/).
     # The namespaces datalake-apps-<project id> and the apps are created by Flask (web GUI, "Applications Web"),
-    # never by this script. The admission policy bounds what flask-app writes (admission/).
+    # never by this script. The admission policies bound what flask-app writes, and who sets the label
+    # env.datalake/<environment> that opens the apps of an environment to the notebooks and Airflow tasks (admission/).
     kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/serviceaccount_flask_app.yml
     kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/clusterrole_flask_app_apps.yml
     kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/clusterrole_flask_app_apps_namespaces.yml
     kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/clusterrolebinding_flask_app_apps_namespaces.yml
     envsubst "$VARS" < $APPS_KUBE_PATH/admission/validatingadmissionpolicy_flask_app_apps.yml | kubectl apply --server-side -f -
+    kubectl apply --server-side -f $APPS_KUBE_PATH/admission/validatingadmissionpolicy_environment_labels.yml
     kubectl apply --server-side -f $DISK_CONFIG_PATH/storage_class_apps_volumes.yml
     kubectl apply --server-side -f $APPS_KUBE_PATH/volumes/configmap_apps_settings.yml
 

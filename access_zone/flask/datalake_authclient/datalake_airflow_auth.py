@@ -18,7 +18,7 @@ import requests
 from flask import Blueprint, current_app, jsonify, request
 
 from . import AuthenticationBackendError, AuthenticationRejected, get_auth
-from .datalake_jupyter_auth import JupyterTicketStore
+from .datalake_jupyter_auth import JupyterTicketStore, _list_user_groups
 
 
 airflow_auth_blueprint = Blueprint("airflow_auth", __name__)
@@ -28,9 +28,8 @@ class AirflowTicketStore(JupyterTicketStore):
     """Tickets SSO à usage unique d'Airflow.
 
     Même principe que les tickets de JupyterHub (valeur opaque, durée courte,
-    une seule validation, seul le hash est stocké), avec en plus les groupes du
-    user : ses équipes Airflow. Table à part, le parcours JupyterHub ne change
-    pas.
+    une seule validation, seul le hash est stocké, groupes du user : ses
+    équipes Airflow), dans une table à part.
     """
 
     def _connect(self):
@@ -113,20 +112,6 @@ class AirflowTicketStore(JupyterTicketStore):
             "source": "keystone_sso",
             "groups": json.loads(ticket_record[2]),
         }
-
-
-def _list_user_groups(user_id, keystone_token):
-    """Liste les groupes Keystone du user avec son propre token."""
-    # Un user a toujours le droit de lister ses propres groupes : pas besoin
-    # de compte de service.
-    keystone_url = os.getenv("KEYSTONE_URL", "http://keystone:5000/v3")
-    response = requests.get(
-        f"{keystone_url.rstrip('/')}/users/{user_id}/groups",
-        headers={"X-Auth-Token": keystone_token},
-        timeout=10,
-    )
-    response.raise_for_status()
-    return [group["name"] for group in response.json().get("groups", [])]
 
 
 @airflow_auth_blueprint.route("/auth/airflow/local", methods=["POST"])

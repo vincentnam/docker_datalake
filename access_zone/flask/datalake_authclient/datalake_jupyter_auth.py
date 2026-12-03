@@ -1,17 +1,38 @@
-"""Connecteur d'authentification entre Flask et JupyterHub."""
+"""Connecteur d'authentification entre Flask et JupyterHub.
+
+Les deux chemins (login local, ticket SSO) renvoient l'identité et les groupes
+du user : sur Kubernetes, JupyterHub en tire les labels d'environnement de ses
+notebooks (accès aux applications de ses environnements).
+"""
 
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
 import time
 
+import requests
 from flask import Blueprint, current_app, jsonify, request
 
 from . import AuthenticationBackendError, AuthenticationRejected, get_auth
 
 
 jupyter_auth_blueprint = Blueprint("jupyter_auth", __name__)
+
+
+def _list_user_groups(user_id, keystone_token):
+    """Liste les groupes Keystone du user avec son propre token."""
+    # Un user a toujours le droit de lister ses propres groupes : pas besoin
+    # de compte de service.
+    keystone_url = os.getenv("KEYSTONE_URL", "http://keystone:5000/v3")
+    response = requests.get(
+        f"{keystone_url.rstrip('/')}/users/{user_id}/groups",
+        headers={"X-Auth-Token": keystone_token},
+        timeout=10,
+    )
+    response.raise_for_status()
+    return [group["name"] for group in response.json().get("groups", [])]
 
 
 class JupyterTicketStore:
@@ -70,6 +91,7 @@ class JupyterTicketStore:
                 digest TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
                 username TEXT NOT NULL,
+                groups_json TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
             )
             """
@@ -80,7 +102,7 @@ class JupyterTicketStore:
     def _hash_ticket(ticket):
         return hashlib.sha256(ticket.encode("utf-8")).hexdigest()
 
-    def issue(self, user_id, username):
+    def issue(self, user_id, username, groups):
         ticket = secrets.token_urlsafe(32)
         current_timestamp = int(time.time())
 
@@ -93,8 +115,8 @@ class JupyterTicketStore:
             connection.execute(
                 """
                 INSERT INTO jupyter_sso_tickets
-                    (digest, user_id, username, expires_at)
-                VALUES (?, ?, ?, ?)
+                    (digest, user_id, username, groups_json, expires_at)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
                     # Seul le hash est stocké : la valeur envoyée au navigateur
@@ -102,6 +124,7 @@ class JupyterTicketStore:
                     self._hash_ticket(ticket),
                     user_id,
                     username,
+                    json.dumps(groups),
                     current_timestamp + self.validity_seconds,
                 ),
             )
@@ -120,7 +143,7 @@ class JupyterTicketStore:
             connection.execute("BEGIN IMMEDIATE")
             ticket_record = connection.execute(
                 """
-                SELECT user_id, username, expires_at
+                SELECT user_id, username, groups_json, expires_at
                 FROM jupyter_sso_tickets
                 WHERE digest = ?
                 """,
@@ -140,13 +163,14 @@ class JupyterTicketStore:
         finally:
             connection.close()
 
-        if ticket_record is None or ticket_record[2] < current_timestamp:
+        if ticket_record is None or ticket_record[3] < current_timestamp:
             return None
 
         return {
             "id": ticket_record[0],
             "username": ticket_record[1],
             "source": "keystone_sso",
+            "groups": json.loads(ticket_record[2]),
         }
 
 
@@ -176,9 +200,13 @@ def jupyter_local_login():
         authenticated_user = get_auth(
             authentication_backend
         ).authenticate_credentials(username, password)
+        groups = _list_user_groups(
+            authenticated_user["id"],
+            authenticated_user["access_token"],
+        )
     except AuthenticationRejected:
         return jsonify({"error": "Invalid credentials"}), 401
-    except AuthenticationBackendError as exception:
+    except (AuthenticationBackendError, requests.RequestException) as exception:
         current_app.logger.warning(
             "JupyterHub local authentication failed for user %s: %s",
             username,
@@ -193,7 +221,7 @@ def jupyter_local_login():
         )
         return jsonify({"error": "Authentication service unavailable"}), 503
 
-    # On retourne uniquement l'identité utile à JupyterHub, jamais le token
+    # On retourne uniquement l'identité et les groupes, jamais le token
     # Keystone ni le mot de passe.
     return jsonify({
         "authenticated": True,
@@ -201,13 +229,14 @@ def jupyter_local_login():
             "id": authenticated_user["id"],
             "username": authenticated_user["username"],
             "source": "keystone_local",
+            "groups": groups,
         },
     }), 200
 
 
 @jupyter_auth_blueprint.route("/auth/jupyter/ticket", methods=["POST"])
 def jupyter_ticket_login():
-    """Échange un ticket SSO contre l'identité attendue par JupyterHub."""
+    """Échange un ticket SSO contre l'identité et les groupes attendus par JupyterHub."""
     request_payload = request.get_json(silent=True) or {}
     ticket = request_payload.get("ticket")
 

@@ -190,7 +190,7 @@ The users deploy their own containers (Streamlit, Dash, Shiny, databases...) fro
 
 Each environment gets its own namespace, 'datalake-apps-<project id>', created by Flask with the first app of the environment: Pod Security restricted, quota, default resources and network rules, written again at each new app (a change of 'conf.env' applies at the next app of each environment). An app is a name, a public image, a port, and optionally a volume and environment variables:
 - public app: served at the root of its own domain, '<app>.<environment>.<KUBE_APPS_DOMAIN>', on the scheme and port of the web GUI (Ingress read by Traefik). It never shares the origin (token, session) of the web GUI. Its full address is in 'DATALAKE_APP_URL'.
-- internal app (database...): no address, the apps of the same environment reach it at '<app>:<port>'.
+- internal app (database...): no public address. The apps of the same environment reach it at '<app>:<port>', the notebooks and Airflow tasks of the environment at '<app>.datalake-apps-<project id>.svc.cluster.local:<port>' (shown on the page, line 'Notebooks / Airflow').
 - volume: a folder of the container kept across restarts (StorageClass 'apps-volumes', folder on the disk of the machine, kept when the volume is removed by hand). An app with a volume is updated by stopping the old pod first, never two pods on the same data.
 - variables: written in a Secret of the app, never shown again. The presets of the page (PostgreSQL, MariaDB, MongoDB) fill them with random passwords.
 
@@ -203,6 +203,13 @@ streamlit run app.py --server.port "$DATALAKE_APP_PORT"
 ```
 
 Out of their environment, the apps can only reach the public internet: no Swift, no Keystone, no other service of the cluster, no private network, nor the addresses of 'APPS_EGRESS_EXCEPT'. There is no login in front of a public app yet: anyone who reaches the data lake can open it.
+
+Into an environment, besides its own apps and Traefik, only come the pods that carry the label 'env.datalake/<environment>':
+- notebooks: JupyterHub keeps the groups of the user given by Flask at each login (Keycloak groups with SSO, Keystone groups with a local account) and puts one label per group on the notebook server. Only the members of the group of the environment get in, like the Airflow teams: a role given directly on the project (without the group) does not open the apps. The label is set when the server starts: after joining an environment, log in to JupyterHub again and restart the server ('File > Hub Control Panel > Stop My Server', then 'Start My Server').
+- Airflow: the task pods of the DAGs of the team of the environment ('<team>__<name>', KubernetesExecutor). The pods launched by a task itself (KubernetesPodOperator) do not get in.
+- only the hub and the Airflow scheduler may set these labels, checked by the API server (admission policy 'environment-labels'): a notebook or a task cannot give itself the label of another environment.
+
+The network rules of an environment are written again at each new app: an environment created before this access gets it at its next app.
 
 Flask writes these objects with its ServiceAccount 'flask-app': rights in 'kubernetes/process_zone/apps/rbac/', bounded by the ValidatingAdmissionPolicy of 'kubernetes/process_zone/apps/admission/' (only its own namespaces, only hosts under 'KUBE_APPS_DOMAIN', only ClusterIP Services).
 

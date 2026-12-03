@@ -88,12 +88,16 @@ $(sed -e 's/\r$//' -e 's/^/            /' $JUPYTER_PATH/templates/native-login.h
         datalake: |
           import sys
           sys.path.insert(0, "/usr/local/etc/jupyterhub/datalake")
-          from datalake_authenticator import FlaskLocalAuthenticator
+          from datalake_authenticator import FlaskLocalAuthenticator, environment_labels_hook
           c.JupyterHub.authenticator_class = FlaskLocalAuthenticator
           c.JupyterHub.template_paths = ["/usr/local/etc/jupyterhub/datalake/templates"]
           c.FlaskLocalAuthenticator.flask_base_url = "$FLASK_URL"
           c.Authenticator.admin_users = {"$JUPYTERHUB_ADMIN"}
           c.Authenticator.allow_all = True
+          # Groups of the user given by Flask at each login (Keycloak or Keystone groups) : label
+          # env.datalake/<group> on their notebooks, let in by the apps of these environments
+          c.Authenticator.manage_groups = True
+          c.KubeSpawner.modify_pod_hook = environment_labels_hook
       networkPolicy:
         egress:                             # the hub calls Flask to authenticate the users
           - to:
@@ -123,7 +127,7 @@ $(sed -e 's/\r$//' -e 's/^/            /' $JUPYTER_PATH/templates/native-login.h
         dynamic:
           storageClass: jupyter-users
       networkPolicy:
-        egress:                             # private IPs are blocked by the chart : only Flask and the Swift proxy are opened
+        egress:                             # private IPs are blocked by the chart : only Flask, the Swift proxy and the apps are opened
           - to:                             # Flask (SSO ticket of the notebooks)
               - namespaceSelector:
                   matchLabels:
@@ -143,5 +147,10 @@ $(sed -e 's/\r$//' -e 's/^/            /' $JUPYTER_PATH/templates/native-login.h
                     app.kubernetes.io/component: proxy
             ports:
               - port: 8080
+          - to:                             # apps of the environments (databases...) : each namespace only lets in the
+              - namespaceSelector:          # notebooks with the label of its environment (NetworkPolicy written by Flask)
+                  matchExpressions:
+                    - key: datalake/apps-project
+                      operator: Exists
 EOF
 chmod 600 $JUPYTER_KUBE_PATH/volumes/helmchart_jupyterhub.yml

@@ -687,7 +687,10 @@ def handle_sso_callback():
 
         if authentication_client == "jupyterhub":
             # JupyterHub n'a pas besoin du token Keystone. On lui donne un ticket
-            # court à usage unique, puis on détruit le token temporaire.
+            # court à usage unique, puis on détruit le token temporaire. Le
+            # ticket porte les groupes Keycloak du user (lus dans le token
+            # d'identité, comme pour Airflow) : JupyterHub en tire les
+            # environnements de ses notebooks sur Kubernetes.
             user_id = keystone_access_information.user_id
             username = keystone_access_information.username
             if not user_id or not username:
@@ -695,7 +698,11 @@ def handle_sso_callback():
                     "Keystone did not return a federated user identity"
                 )
 
-            jupyterhub_ticket = JupyterTicketStore().issue(user_id, username)
+            jupyterhub_ticket = JupyterTicketStore().issue(
+                user_id,
+                username,
+                _get_groups_from_identity_token(keycloak_tokens.get("id_token")),
+            )
             try:
                 _revoke_keystone_token(
                     configuration,

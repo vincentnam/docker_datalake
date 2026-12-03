@@ -24,7 +24,8 @@ export const listApplications = async () => {
   };
 };
 
-// internal : no public address, only the apps of the environment reach it at <name>:<port> (database...)
+// internal : no public address, only the apps of the environment reach it at <name>:<port> (database...), its
+// notebooks and Airflow tasks at cluster_address (<name>.<namespace>.svc.cluster.local:<port>)
 // volume : {path, size in Gi} or null
 // variables : [{name, value}], written in a Secret of the app, never shown again
 export const createApplication = async ({ name, image, port, internal, volume, variables }) => {

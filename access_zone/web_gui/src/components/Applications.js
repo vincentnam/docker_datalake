@@ -321,7 +321,8 @@ const Applications = () => {
                   onChange={(e) => setForm({ ...form, internal: e.target.checked })}
                   className="h-4 w-4 accent-purple-700"
                 />
-                Interne : pas d'adresse publique, seules les applications de l'environnement y accèdent (base de données)
+                Interne : pas d'adresse publique, seuls les applications, notebooks et tâches Airflow de l'environnement y
+                accèdent (base de données)
               </label>
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-[2fr_1fr]">
@@ -480,6 +481,11 @@ const Applications = () => {
                       {application.owner ? ` · ${application.owner}` : ""}
                       {application.created_at ? ` · ${new Date(application.created_at).toLocaleDateString()}` : ""}
                     </p>
+                    {application.cluster_address && (
+                      <p className="mt-1 break-all text-xs text-gray-400">
+                        Notebooks / Airflow : <span className="font-mono text-gray-600">{application.cluster_address}</span>
+                      </p>
+                    )}
                     {application.volume_path && (
                       <p className="mt-1 inline-flex items-center gap-1 text-xs text-gray-400">
                         <HardDrive size={12} />

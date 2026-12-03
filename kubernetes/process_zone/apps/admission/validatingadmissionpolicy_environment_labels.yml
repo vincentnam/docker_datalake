@@ -1,0 +1,65 @@
+# Labels env.datalake/<environment> of the pods of JupyterHub and Airflow, checked by the API server itself.
+# The NetworkPolicy of an environment (namespace datalake-apps-<project id>, written by Flask) lets in the pods of the
+# namespaces datalake-jupyter and datalake-airflow that have the label of the environment : the label is an access
+# right, only the programs that know the environments of a user set it.
+#  - datalake-jupyter : only the hub (KubeSpawner, groups of the user at their last login)
+#  - datalake-airflow : only the scheduler (KubernetesExecutor), and only the environment of the team of the DAG
+#    (annotation dag_id "<team>__<name>", written by Airflow itself)
+# A notebook or a task that creates a pod itself (account of the Airflow workers, allowed to launch pods) cannot
+# set it. Removing the label stays allowed (less access), an unchanged label too (status, adoption by the scheduler).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: environment-labels
+  labels:
+    app.kubernetes.io/name: datalake-apps
+    app.kubernetes.io/part-of: process-zone
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: ["datalake-jupyter", "datalake-airflow"]
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: has-environment-labels
+      expression: "has(object.metadata.labels) && object.metadata.labels.exists(k, k.startsWith('env.datalake/'))"
+  variables:
+    - name: setter
+      expression: >-
+        namespaceObject.metadata.name == 'datalake-jupyter' ?
+        'system:serviceaccount:datalake-jupyter:hub' :
+        'system:serviceaccount:datalake-airflow:airflow-scheduler'
+    # Labels env.datalake/ added or changed by this request
+    - name: newLabels
+      expression: >-
+        object.metadata.labels.filter(k, k.startsWith('env.datalake/') &&
+          !(request.operation == 'UPDATE' && has(oldObject.metadata.labels) &&
+            k in oldObject.metadata.labels && oldObject.metadata.labels[k] == object.metadata.labels[k]))
+  validations:
+    - expression: "variables.newLabels.size() == 0 || request.userInfo.username == variables.setter"
+      message: "only the hub of JupyterHub and the scheduler of Airflow set the labels env.datalake/<environment>"
+    # 13 = length of 'env.datalake/' : the rest of the key is the environment
+    - expression: >-
+        namespaceObject.metadata.name != 'datalake-airflow' ||
+        variables.newLabels.all(k, has(object.metadata.annotations) &&
+          'dag_id' in object.metadata.annotations &&
+          object.metadata.annotations['dag_id'].startsWith(k.substring(13) + '__'))
+      message: "an Airflow task pod only gets the label of the environment of its team (dag_id <team>__<name>)"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: environment-labels
+  labels:
+    app.kubernetes.io/name: datalake-apps
+    app.kubernetes.io/part-of: process-zone
+spec:
+  policyName: environment-labels
+  validationActions: [Deny]

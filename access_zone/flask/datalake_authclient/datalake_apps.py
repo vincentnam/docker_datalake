@@ -54,6 +54,11 @@ EXPOSURE_LABEL = "datalake/exposure"
 # Ids of federated users are 64 characters : annotations, not labels
 OWNER_ID_ANNOTATION = "datalake/owner-id"
 OWNER_NAME_ANNOTATION = "datalake/owner-name"
+# Label env.datalake/<environment> = member : notebooks of JupyterHub (groups of the user) and task pods of Airflow
+# (team of the DAG) of the environment, let in by its apps. Set only by the hub and the Airflow scheduler (admission
+# policy environment-labels).
+ENVIRONMENT_POD_LABEL_PREFIX = "env.datalake/"
+TOOLS_NAMESPACES = ["datalake-jupyter", "datalake-airflow"]
 
 # Same rule as the Keystone bootstrap : the environment name is a label of the host of its apps
 ENVIRONMENT_PATTERN = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -287,10 +292,11 @@ def _build_limit_range(namespace):
     }
 
 
-def _build_network_policy(namespace):
-    # In : Traefik (public apps) and the apps of the environment. Out : the apps of the environment, the DNS of the
-    # cluster and the public internet. Private ranges refused (pods 10.42.0.0/16 and Services 10.43.0.0/16 of k3s),
-    # plus APPS_EGRESS_EXCEPT (public IP of the machine...).
+def _build_network_policy(namespace, environment):
+    # In : the apps of the environment, Traefik (public apps), the notebooks and Airflow tasks of the environment
+    # (label env.datalake/<environment>). Out : the apps of the environment, the DNS of the cluster and the public
+    # internet. Private ranges refused (pods 10.42.0.0/16 and Services 10.43.0.0/16 of k3s), plus APPS_EGRESS_EXCEPT
+    # (public IP of the machine...).
     egress_except = PRIVATE_RANGES + [
         cidr.strip() for cidr in os.getenv("APPS_EGRESS_EXCEPT", "").split(",") if cidr.strip()
     ]
@@ -307,6 +313,12 @@ def _build_network_policy(namespace):
                 {"from": [{
                     "namespaceSelector": kube_system,
                     "podSelector": {"matchLabels": {"app.kubernetes.io/name": "traefik"}},
+                }]},
+                {"from": [{
+                    "namespaceSelector": {"matchExpressions": [{
+                        "key": "kubernetes.io/metadata.name", "operator": "In", "values": TOOLS_NAMESPACES,
+                    }]},
+                    "podSelector": {"matchLabels": {ENVIRONMENT_POD_LABEL_PREFIX + environment: "member"}},
                 }]},
             ],
             "egress": [
@@ -353,7 +365,7 @@ def _ensure_namespace(apis, namespace, project_id, environment):
     _create_or_update(
         lambda body: apis["networking"].create_namespaced_network_policy(namespace, body),
         lambda name, body: apis["networking"].patch_namespaced_network_policy(name, namespace, body),
-        "apps", _build_network_policy(namespace),
+        "apps", _build_network_policy(namespace, environment),
     )
 
 
@@ -538,6 +550,8 @@ def _describe_application(deployment, pods, environment):
         "port": port,
         "internal": internal,
         "internal_address": f"{name}:{port}",
+        # From the notebooks of JupyterHub and the Airflow tasks of the environment (other namespaces)
+        "cluster_address": f"{name}.{deployment.metadata.namespace}.svc.cluster.local:{port}",
         "volume_path": volume_mounts[0].mount_path if volume_mounts else None,
         "owner": annotations.get(OWNER_NAME_ANNOTATION),
         "created_at": deployment.metadata.creation_timestamp.isoformat()
@@ -736,6 +750,7 @@ def create_apps_blueprint(login_required):
             "name": app_name,
             "url": None if internal else _public_url(app_name, environment),
             "internal_address": f"{app_name}:{port}",
+            "cluster_address": f"{app_name}.{namespace}.svc.cluster.local:{port}",
         }), 201
 
     @apps_blueprint.route("/apps/<app_name>/scale", methods=["POST"])
