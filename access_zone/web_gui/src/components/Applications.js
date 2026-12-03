@@ -4,10 +4,10 @@
 // Internal app (database...) : no address, the apps of the environment reach it at <app>:<port>.
 import React, { useCallback, useEffect, useState } from "react";
 import { Toast } from "primereact/toast";
-import { Database, ExternalLink, Globe, HardDrive, Lock, Play, Plus, RefreshCw, Rocket, Square, X } from "lucide-react";
+import { Database, ExternalLink, Globe, HardDrive, Lock, Play, Plus, RefreshCw, Rocket, Square, Trash2, X } from "lucide-react";
 import useToast from "../hooks/useToast";
 import { getActiveProject } from "../utils/authUtils";
-import { createApplication, listApplications, scaleApplication } from "../utils/appsClient";
+import { createApplication, deleteApplication, listApplications, scaleApplication } from "../utils/appsClient";
 
 const STATUS_STYLES = {
   running: "border-green-100 bg-green-50 text-green-700",
@@ -104,6 +104,9 @@ const Applications = () => {
   const [creating, setCreating] = useState(false);
   const [preset, setPreset] = useState("web");
   const [form, setForm] = useState(PRESETS.web.build());
+  // App being removed : {name, typedName, deleteVolume}, null when no removal is asked
+  const [removal, setRemoval] = useState(null);
+  const [removing, setRemoving] = useState(false);
 
   // showLoading false : silent refresh (status of the apps that start)
   const loadApplications = useCallback(async (showLoading = true) => {
@@ -190,6 +193,27 @@ const Applications = () => {
       await loadApplications(false);
     } catch (error) {
       showError("Action impossible", error.message);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!removal) return;
+    setRemoving(true);
+    try {
+      const result = await deleteApplication(removal.name, removal.deleteVolume);
+      const volumeMessage =
+        result.volume === "kept"
+          ? " (volume gardé : une application recréée avec le même nom retrouve ses données)"
+          : result.volume === "deleted"
+            ? " (volume supprimé)"
+            : "";
+      showSuccess("Application supprimée", `${removal.name}${volumeMessage}`);
+      setRemoval(null);
+      await loadApplications(false);
+    } catch (error) {
+      showError("Suppression impossible", error.message);
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -414,77 +438,132 @@ const Applications = () => {
 
           <div className="divide-y divide-gray-100 border-t border-gray-100">
             {applications.map((application) => (
-              <div key={application.name} className="flex flex-col gap-3 px-6 py-4 md:flex-row md:items-center md:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {application.status === "running" && application.url ? (
-                      <a
-                        href={application.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 font-bold text-purple-700 underline hover:text-purple-900"
+              <div key={application.name} className="px-6 py-4">
+                <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {application.status === "running" && application.url ? (
+                        <a
+                          href={application.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-bold text-purple-700 underline hover:text-purple-900"
+                        >
+                          {application.name}
+                          <ExternalLink size={13} />
+                        </a>
+                      ) : (
+                        <span className="font-bold text-gray-700">{application.name}</span>
+                      )}
+                      <span
+                        className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                          STATUS_STYLES[application.status] || STATUS_STYLES.stopped
+                        }`}
                       >
-                        {application.name}
-                        <ExternalLink size={13} />
-                      </a>
-                    ) : (
-                      <span className="font-bold text-gray-700">{application.name}</span>
-                    )}
-                    <span
-                      className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
-                        STATUS_STYLES[application.status] || STATUS_STYLES.stopped
-                      }`}
-                    >
-                      {STATUS_LABELS[application.status] || application.status}
-                    </span>
-                    {application.internal && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-gray-500">
-                        <Lock size={10} />
-                        Interne
+                        {STATUS_LABELS[application.status] || application.status}
                       </span>
+                      {application.internal && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-gray-500">
+                          <Lock size={10} />
+                          Interne
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 break-all text-xs text-gray-400">
+                      {application.internal ? (
+                        <span className="font-mono text-gray-600">{application.internal_address}</span>
+                      ) : (
+                        application.url && <span className="font-mono text-gray-600">{application.url}</span>
+                      )}
+                      {" · "}
+                      {application.image}
+                      {application.owner ? ` · ${application.owner}` : ""}
+                      {application.created_at ? ` · ${new Date(application.created_at).toLocaleDateString()}` : ""}
+                    </p>
+                    {application.volume_path && (
+                      <p className="mt-1 inline-flex items-center gap-1 text-xs text-gray-400">
+                        <HardDrive size={12} />
+                        <span className="font-mono">{application.volume_path}</span>
+                      </p>
+                    )}
+                    {application.message && (
+                      <p className="mt-1 break-all text-xs font-medium text-red-600">{application.message}</p>
                     )}
                   </div>
-                  <p className="mt-1 break-all text-xs text-gray-400">
-                    {application.internal ? (
-                      <span className="font-mono text-gray-600">{application.internal_address}</span>
-                    ) : (
-                      application.url && <span className="font-mono text-gray-600">{application.url}</span>
-                    )}
-                    {" · "}
-                    {application.image}
-                    {application.owner ? ` · ${application.owner}` : ""}
-                    {application.created_at ? ` · ${new Date(application.created_at).toLocaleDateString()}` : ""}
-                  </p>
-                  {application.volume_path && (
-                    <p className="mt-1 inline-flex items-center gap-1 text-xs text-gray-400">
-                      <HardDrive size={12} />
-                      <span className="font-mono">{application.volume_path}</span>
-                    </p>
-                  )}
-                  {application.message && (
-                    <p className="mt-1 break-all text-xs font-medium text-red-600">{application.message}</p>
+
+                  {canManage && (
+                    <div className="flex shrink-0 items-center gap-2">
+                      {application.replicas > 0 ? (
+                        <button
+                          onClick={() => handleScale(application, 0)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-100 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-100"
+                        >
+                          <Square size={13} />
+                          Arrêter
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleScale(application, 1)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-green-100 bg-green-50 px-3 py-1.5 text-xs font-semibold text-green-700 transition hover:bg-green-100"
+                        >
+                          <Play size={13} />
+                          Relancer
+                        </button>
+                      )}
+                      {application.can_delete && (
+                        <button
+                          onClick={() => setRemoval({ name: application.name, typedName: "", deleteVolume: false })}
+                          className="inline-flex items-center gap-1 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-500 transition hover:border-red-200 hover:text-red-600"
+                        >
+                          <Trash2 size={13} />
+                          Supprimer
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
-                {canManage && (
-                  <div className="shrink-0">
-                    {application.replicas > 0 ? (
-                      <button
-                        onClick={() => handleScale(application, 0)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-100 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-100"
-                      >
-                        <Square size={13} />
-                        Arrêter
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => handleScale(application, 1)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-green-100 bg-green-50 px-3 py-1.5 text-xs font-semibold text-green-700 transition hover:bg-green-100"
-                      >
-                        <Play size={13} />
-                        Relancer
-                      </button>
+                {removal && removal.name === application.name && (
+                  <div className="mt-3 space-y-3 rounded-xl border border-red-100 bg-red-50 p-4">
+                    <p className="text-sm font-semibold text-red-700">
+                      Supprimer l'application {application.name} ? Son adresse, ses variables et son conteneur sont
+                      supprimés.
+                    </p>
+                    {application.volume_path && (
+                      <label className="flex items-start gap-2 text-sm font-medium text-red-700">
+                        <input
+                          type="checkbox"
+                          checked={removal.deleteVolume}
+                          onChange={(e) => setRemoval({ ...removal, deleteVolume: e.target.checked })}
+                          className="mt-0.5 h-4 w-4 accent-red-600"
+                        />
+                        Supprimer aussi le volume ({application.volume_path}). Sinon il est gardé : une application
+                        recréée avec le même nom retrouve ses données, et il compte toujours dans le quota.
+                      </label>
                     )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        placeholder={`Tapez ${application.name} pour confirmer`}
+                        value={removal.typedName}
+                        onChange={(e) => setRemoval({ ...removal, typedName: e.target.value })}
+                        className="h-9 rounded-lg border border-red-200 bg-white px-3 text-sm font-medium text-gray-700 outline-none ring-red-200 transition focus:ring-2"
+                      />
+                      <button
+                        onClick={handleDelete}
+                        disabled={removing || removal.typedName !== application.name}
+                        className="inline-flex h-9 items-center gap-1 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Trash2 size={13} />
+                        Confirmer la suppression
+                      </button>
+                      <button
+                        onClick={() => setRemoval(null)}
+                        className="inline-flex h-9 items-center rounded-lg border border-gray-200 bg-white px-3 text-xs font-semibold text-gray-600 transition hover:text-gray-800"
+                      >
+                        Annuler
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

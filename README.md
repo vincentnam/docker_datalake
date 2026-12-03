@@ -137,17 +137,7 @@ Change every 'ChangeMe' value and every password before deploying, and never com
 | 'KEYCLOAK_SAMPLE_USER' | Sample user created in the bundled realm, for development.                                                                                                                                                                   | KEYCLOAK_SAMPLE_USER="datalake-user" |
 | 'KEYCLOAK_SAMPLE_PASSWORD' | Password of the sample user.                                                                                                                                                                                                 | KEYCLOAK_SAMPLE_PASSWORD="ChangeMe_datalake_user" |
 
-Environments: an environment is a Keystone project and a Keystone group of the same name (domain 'Default'), the group having the 'member' role on the project. Its project is tagged with its services: 'rawdata' (the environment exists, Swift storage), 'airflow' (team of the shared Airflow), 'apps' (web applications). With the bundled Keycloak, give roles of the client 'KEYCLOAK_CLIENT_ID' ('rawdata', 'airflow', 'apps') to a Keycloak group: the Keystone bootstrap creates the environment and adds the tags at each run, and federated users join the group at each login. Otherwise (Keystone only, remote Keycloak), create it by hand:
-
-```bash
-openstack project create --domain Default --tag rawdata mobilite
-openstack group create --domain Default mobilite
-openstack role add --group mobilite --group-domain Default --project mobilite --project-domain Default member
-openstack project set --domain Default --tag airflow --tag apps mobilite
-openstack group add user --group-domain Default --user-domain Default mobilite alice
-```
-
-Names: 3 to 50 lowercase letters, digits and single '-', without 'name' inside. Nothing is removed by the bootstrap: to turn a service off, 'openstack project unset --domain Default --tag airflow mobilite'. A name already used by a Keystone project or group that is not tagged 'rawdata' is refused; to make it an environment, 'openstack project set --domain Default --tag rawdata <name>'.
+Environments: an environment is a Keystone project and a Keystone group of the same name (domain 'Default'), the group having the 'member' role on the project. Its project is tagged with its services: 'rawdata' (the environment exists, Swift storage), 'airflow' (team of the shared Airflow), 'apps' (web applications). With the bundled Keycloak, give roles of the client 'KEYCLOAK_CLIENT_ID' ('rawdata', 'airflow', 'apps') to a Keycloak group: the Keystone bootstrap creates the environment and adds the tags at each run, and federated users join the group at each login. Otherwise (Keystone only, remote Keycloak), create it by hand. Step by step: [Create an environment](#create-an-environment).
 
 ### Flask API
 
@@ -196,7 +186,7 @@ One shared Airflow with teams (multi-team). A team is an environment tagged 'air
 
 ### Web applications (Kubernetes platform only)
 
-The users deploy their own containers (Streamlit, Dash, Shiny, databases...) from the web GUI ('Applications' page), in the environments that have the service apps: Keystone project tagged 'rawdata' and 'apps' (see the environments in [Keycloak / Keystone federation](#keycloak--keystone-federation-oidc)). Every role of the project but reader can deploy, start and stop the apps. An app is stopped (0 replica), never removed.
+The users deploy their own containers (Streamlit, Dash, Shiny, databases...) from the web GUI ('Applications' page), in the environments that have the service apps: Keystone project tagged 'rawdata' and 'apps' (see the environments in [Keycloak / Keystone federation](#keycloak--keystone-federation-oidc)). Every role of the project but reader can deploy, start and stop the apps. An app is removed only by its creator or an admin of the project ('bucket_owner', 'bucket_admin', 'admin'), after typing its name: route, container, Service and Secret of its variables go. Its volume is kept, unless the box is ticked: an app created again with the same name finds its data. A removed volume leaves its files on the disk of the machine ('apps-volumes' is in 'Retain') until an admin removes them.
 
 Each environment gets its own namespace, 'datalake-apps-<project id>', created by Flask with the first app of the environment: Pod Security restricted, quota, default resources and network rules, written again at each new app (a change of 'conf.env' applies at the next app of each environment). An app is a name, a public image, a port, and optionally a volume and environment variables:
 - public app: served at the root of its own domain, '<app>.<environment>.<KUBE_APPS_DOMAIN>', on the scheme and port of the web GUI (Ingress read by Traefik). It never shares the origin (token, session) of the web GUI. Its full address is in 'DATALAKE_APP_URL'.
@@ -278,6 +268,67 @@ export KUBECONFIG="$PWD/k3s.yaml"
 ./start.sh --platform kubernetes -br        # build + run on k3s
 ```
 
+### Create an environment
+
+An environment is shared by a group of users: Swift storage ('rawdata'), team of the shared Airflow ('airflow'), web applications ('apps'). Airflow and the apps run on the Kubernetes platform only. The personal project of a user (created at their first SSO login, named after them) is not an environment: storage only.
+
+Name: 3 to 50 lowercase letters, digits and single '-', without 'name' inside, not 'shared'. Avoid the name of a user: the project selector would show their personal project and the environment under the same name. Example below: 'mobilite'.
+
+**1. Declare the environment and its members**
+
+With the bundled Keycloak (DEPLOY_KEYCLOAK="true"), in the admin console ('KEYCLOAK_PUBLIC_URL/admin', realm 'KEYCLOAK_REALM'):
+1. 'Groups' > 'Create group': 'mobilite'.
+2. Group 'mobilite' > 'Role mapping' > 'Assign role' > filter by clients: roles 'rawdata' (needed), 'airflow' and 'apps' (as needed) of the client 'KEYCLOAK_CLIENT_ID'.
+3. 'Users' > the user > 'Groups' > 'Join group': 'mobilite'. The user stays in 'FEDERATED_GROUP' (access to the data lake).
+
+With a remote Keycloak or Keystone only, create the Keystone side by hand (on Kubernetes, run each 'openstack ...' command with './kubernetes/tools/openstack.sh ...', see [Keystone admin commands](#keystone-admin-commands-kubernetes)):
+
+```bash
+openstack project create --domain Default --tag rawdata mobilite
+openstack group create --domain Default mobilite
+openstack role add --group mobilite --group-domain Default --project mobilite --project-domain Default member
+openstack project set --domain Default --tag airflow --tag apps mobilite
+```
+
+Then the members:
+- remote Keycloak: its admin puts the users in a group named exactly 'mobilite', sent in the 'groups' claim ('Group Membership' mapper, 'Full group path' off), on top of 'FEDERATED_GROUP';
+- Keystone only (local accounts): 'openstack group add user --group-domain Default --user-domain Default mobilite alice'.
+
+**2. Apply**
+
+```bash
+./start.sh --platform kubernetes -r
+```
+
+The Keystone bootstrap (Job 'keystone-bootstrap'):
+- bundled Keycloak: creates the project and the group from the Keycloak group, and adds the tags of its roles;
+- adds the environment to the federation mapping: SSO users of the Keycloak group join the Keystone group at login;
+- 'airflow': creates the 'dags' container of the project and opens it to the Airflow service account (Swift ACL).
+
+Then '-r' gives Airflow one DAG bundle per team. k3s upgrades the Airflow chart in the background (Job 'helm-install-airflow' in 'kube-system'), which creates the new team in the Airflow database: a few minutes.
+
+Check:
+
+```bash
+kubectl -n datalake logs job/keystone-bootstrap | grep -E "Environment|WARNING|AIRFLOW_TEAMS"
+```
+
+Expected: 'Creating environment: mobilite (...)' at the first run, 'Environment: mobilite (...)' after, and 'Airflow teams : mobilite:<project id>' printed by 'start.sh'. A name already used by a Keystone project or group that is not an environment is refused (WARNING); to make it one, 'openstack project set --domain Default --tag rawdata mobilite'.
+
+**3. Use it**
+
+- The members log out and log in again (SSO: the groups are read at login), then choose 'mobilite' in the project selector of the web GUI.
+- Storage: the containers of the project 'mobilite', shared by the members (role 'member').
+- Airflow ('/airflow/', SSO button or local account): the DAGs of the team go in the 'dags' container of the project 'mobilite', and their ids start with 'mobilite__' (e.g. 'mobilite__daily_load'); other ids are refused. A user in no team cannot log in.
+- Apps: 'Applications' page of the web GUI, see [Web applications](#web-applications-kubernetes-platform-only).
+
+**Change an environment**
+
+- Add a service: add the role to the Keycloak group (bundled Keycloak) or 'openstack project set --domain Default --tag apps mobilite', then '-r'.
+- Remove a service: the bootstrap never removes anything, removing the Keycloak role is not enough. 'openstack project unset --domain Default --tag airflow mobilite', then '-r'. The 'dags' container and its data are kept.
+- Remove a member: take them out of the group. An SSO user loses the environment at their next login.
+- Admin of the environment (project administration panel of the web GUI): role 'bucket_owner' given directly to the user, by the global admin. An SSO user must have logged in once (their Keystone user is created at the first login): './kubernetes/tools/openstack.sh role add --user datalake-user --user-domain keycloak --project mobilite --project-domain Default bucket_owner'.
+
 ## Kubernetes deployment
 
 Install k3s and the Headlamp admin GUI:
@@ -322,6 +373,80 @@ kubectl -n datalake port-forward svc/keycloak-public 8088:8088
 ```
 
 Keycloak is not behind Traefik yet: it still has its own port ('KEYCLOAK_HOST_PORT').
+
+### Keystone admin commands (Kubernetes)
+
+'kubernetes/tools/openstack.sh' runs the openstack client with the admin account of Keystone, in a temporary pod of the 'datalake' namespace: image of the Job 'keystone-bootstrap' (same client as the deployed data lake), variables 'OS_*' of 'keystone-env'. No password to type, 'conf.env' is not read: only 'k3s.yaml' is needed. The pod is removed when the script ends (Ctrl-C included), and stops by itself after 2 hours anyway. From the repository root:
+
+```bash
+./kubernetes/tools/openstack.sh project list        # one command
+./kubernetes/tools/openstack.sh                     # interactive shell of the client: one pod for several commands, 'exit' to quit
+```
+
+The '-b' of 'start.sh' makes it executable; before that, 'bash ./kubernetes/tools/openstack.sh ...'. Each run starts a pod (a few seconds): for several commands, use the interactive shell, where the commands are typed without 'openstack' ('role add ...'). Every 'openstack ...' command of this README runs the same way: './kubernetes/tools/openstack.sh <command>'.
+
+**Roles of a project**
+
+| Role | Swift (containers of the project) | Web GUI / Keystone | Web applications | Given by |
+|---|---|---|---|---|
+| 'reader' | read only | nothing | sees them, cannot deploy | the global admin, 'bucket_owner' or 'bucket_admin' |
+| 'member' | read and write | nothing | deploys, starts, stops, removes its own | the environment (Keycloak group), the global admin, 'bucket_owner' or 'bucket_admin' |
+| 'bucket_admin' | read and write | administration panel: members of the project, roles 'reader', 'member', 'bucket_admin' | deploys, starts, stops, removes any | the global admin or 'bucket_owner' |
+| 'bucket_owner' | read and write | same panel ('bucket_owner' and 'admin' can never be given from it) | deploys, starts, stops, removes any | the global admin only; every SSO user has it on their personal project |
+| 'admin' | every project (Swift reseller admin) | GLOBAL admin of Keystone: every project, user and role, whatever the project it is given on | deploys, starts, stops, removes any | the global admin only. Never to an SSO user. |
+
+Airflow does not use these roles: a user is in the team of an environment through its group (see [Create an environment](#create-an-environment)), and only the local account 'AIRFLOW_ADMIN' is admin. A new role is in the token of the user at their next login, or at their next project change in the web GUI.
+
+**Users and projects**
+
+The SSO users are in the domain 'FEDERATED_DOMAIN' ('keycloak'), created at their first login: before that, no role can be given to them. The local accounts are in 'Default'. The environments are in 'Default', the personal project of an SSO user is in 'keycloak' and has their name.
+
+```bash
+./kubernetes/tools/openstack.sh user list --domain keycloak                              # SSO users
+./kubernetes/tools/openstack.sh user list --domain Default                               # local accounts
+./kubernetes/tools/openstack.sh project list --domain Default --tags rawdata             # environments
+./kubernetes/tools/openstack.sh project show --domain Default mobilite                   # tags (services) of an environment
+./kubernetes/tools/openstack.sh role assignment list --names --user datalake-user --user-domain keycloak        # roles of a user
+./kubernetes/tools/openstack.sh role assignment list --names --project mobilite --project-domain Default       # members of a project
+```
+
+These lists only show the roles stored in Keystone: the role 'member' of an SSO user on an environment comes from their Keycloak group at each login, it is not listed. The members of a project show its group as one line ('Group' column), not each local account of the group ('./kubernetes/tools/openstack.sh user list --group mobilite' lists them).
+
+**Give, change, remove a role**
+
+The same command for every role, with the domain of the user ('keycloak' for SSO, 'Default' for local) and of the project:
+
+```bash
+# admin of the environment mobilite (administration panel of the web GUI)
+./kubernetes/tools/openstack.sh role add --user datalake-user --user-domain keycloak --project mobilite --project-domain Default bucket_owner
+
+# delegated admin, or read only, on an environment
+./kubernetes/tools/openstack.sh role add --user alice --user-domain keycloak --project mobilite --project-domain Default bucket_admin
+./kubernetes/tools/openstack.sh role add --user bob --user-domain keycloak --project mobilite --project-domain Default reader
+
+# writer of the shared DAGs of Airflow (project AIRFLOW_SWIFT_PROJECT)
+./kubernetes/tools/openstack.sh role add --user alice --user-domain keycloak --project airflow --project-domain Default member
+
+# remove a role
+./kubernetes/tools/openstack.sh role remove --user alice --user-domain keycloak --project mobilite --project-domain Default bucket_admin
+```
+
+There is no change command: give the new role, then remove the old one (the user never loses access in between).
+
+Members of an environment:
+- SSO users: through the Keycloak group of the environment, not by a role (see [Create an environment](#create-an-environment)). A 'member' given directly also works, but is not removed when the user leaves the group.
+- local accounts: through the Keystone group of the environment.
+
+```bash
+./kubernetes/tools/openstack.sh group add user --group-domain Default --user-domain Default mobilite alice
+./kubernetes/tools/openstack.sh group remove user --group-domain Default --user-domain Default mobilite alice
+```
+
+Global admin, only for a local account (a token with 'admin' on any project is admin of the whole Keystone):
+
+```bash
+./kubernetes/tools/openstack.sh role add --user alice --user-domain Default --project admin --project-domain Default admin
+```
 
 ### Change a value of conf.env (Kubernetes)
 

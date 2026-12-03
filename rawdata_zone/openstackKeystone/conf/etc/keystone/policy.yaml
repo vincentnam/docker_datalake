@@ -21,9 +21,19 @@
 "identity:list_projects": "rule:global_admin_required or role:bucket_owner or role:bucket_admin"
 "identity:list_user_projects": "rule:global_admin_required or role:bucket_owner or role:bucket_admin or rule:owner"
 "identity:list_projects_for_user": "rule:global_admin_required or role:bucket_owner or role:bucket_admin or rule:owner"
-"identity:get_project": "rule:global_admin_required or rule:project_role_manager"
-"identity:update_project": "rule:global_admin_required or rule:project_role_manager"
+# Any member of a project reads it with a token scoped on it (name, tags) : Flask reads the tags of an environment
+# (services rawdata / airflow / apps) with the token of the user, whatever their role
+"identity:get_project": "rule:global_admin_required or rule:same_target_project"
+# The tags of an environment open its services (Airflow team, apps) : only the global admin changes a project,
+# never a bucket_owner or bucket_admin of it (no service, no new name enabled by themselves)
+"identity:update_project": "rule:global_admin_required"
 "identity:delete_project": "rule:global_admin_required"
+"identity:list_project_tags": "rule:global_admin_required or rule:same_target_project"
+"identity:get_project_tag": "rule:global_admin_required or rule:same_target_project"
+"identity:update_project_tags": "rule:global_admin_required"
+"identity:create_project_tag": "rule:global_admin_required"
+"identity:delete_project_tags": "rule:global_admin_required"
+"identity:delete_project_tag": "rule:global_admin_required"
 
 # === USERS ===
 "identity:list_users": "rule:global_admin_required or role:bucket_owner or role:bucket_admin"

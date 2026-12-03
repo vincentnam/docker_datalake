@@ -345,6 +345,7 @@ elif [ "$PLATFORM" = "kubernetes" ]; then
     chmod +x "$JUPYTER_KUBE_PATH/create_conf.sh"
     chmod +x "$AIRFLOW_KUBE_PATH/create_conf.sh"
     chmod +x "$APPS_KUBE_PATH/create_conf.sh"
+    chmod +x "$KUBE_ROOT_FOLDER/tools/openstack.sh"
     chmod +x create_conf.sh
 
     # One local disk per storage node (swift-0, swift-1... like the storage pods)

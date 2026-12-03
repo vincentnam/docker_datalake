@@ -36,12 +36,21 @@ export const createApplication = async ({ name, image, port, internal, volume, v
   return response.json();
 };
 
-// replicas : 1 = start, 0 = stop (an app is never removed)
+// replicas : 1 = start, 0 = stop
 export const scaleApplication = async (name, replicas) => {
   const response = await apiFetch(`/apps/${encodeURIComponent(name)}/scale`, {
     method: "POST",
     body: JSON.stringify({ replicas }),
   });
+  if (!response.ok) throw new Error(await readError(response));
+  return response.json();
+};
+
+// Remove an app (its creator or an admin of the project). deleteVolume : also its volume, else kept for an app
+// created again with the same name. Answer : {name, volume : "deleted" | "kept" | null}
+export const deleteApplication = async (name, deleteVolume) => {
+  const query = deleteVolume ? "?delete_volume=true" : "";
+  const response = await apiFetch(`/apps/${encodeURIComponent(name)}${query}`, { method: "DELETE" });
   if (!response.ok) throw new Error(await readError(response));
   return response.json();
 };

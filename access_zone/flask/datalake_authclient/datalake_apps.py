@@ -10,6 +10,10 @@ write is bounded by the ValidatingAdmissionPolicy flask-app-apps (kubernetes/pro
   share the origin of the web GUI (token, session) ;
 - internal app (database...) : no route, the apps of the same environment reach it at <app>:<port>.
 
+An app is stopped (0 replica) by any role but reader, removed only by its creator or an admin of the project
+(bucket_owner, bucket_admin, admin). Its volume is kept unless asked : an app created again with the same name finds
+its data.
+
 On the docker-compose platform the routes answer 503.
 """
 
@@ -20,7 +24,7 @@ import secrets
 import time
 
 import requests
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from kubernetes import client as kubernetes_client
 from kubernetes import config as kubernetes_config
 from kubernetes.client.rest import ApiException
@@ -36,6 +40,8 @@ ENVIRONMENT_TAG = "rawdata"
 APPS_TAG = "apps"
 # Every role of the project manages the apps, but reader
 READ_ONLY_ROLES = {"reader"}
+# Remove any app of the project, not only their own (same roles as the administration panel of the web GUI)
+PROJECT_ADMIN_ROLES = {"admin", "bucket_owner", "bucket_admin"}
 # UID of every app : Pod Security "restricted" refuses root, whatever the USER of the image
 APPS_RUN_AS_USER = 1000
 STORAGE_CLASS = "apps-volumes"
@@ -97,6 +103,17 @@ def _error_response(api_exception):
     return jsonify({"error": _kubernetes_error(api_exception)}), status
 
 
+def _keystone_error(exception):
+    """Project not read : refused by Keystone (its HTTP status, policy.yaml) or Keystone not reached."""
+    response = getattr(exception, "response", None)
+    if response is not None:
+        current_app.logger.warning("Keystone refused to read project %s : HTTP %s", g.user.get("project_id"),
+                                   response.status_code)
+        return jsonify({"error": f"Keystone refused to read the project (HTTP {response.status_code})"}), 502
+    current_app.logger.warning("Keystone not reached : %s", exception)
+    return jsonify({"error": "Keystone unavailable"}), 502
+
+
 def _platform_error():
     return jsonify({"error": "Applications are only available on the Kubernetes platform"}), 503
 
@@ -133,6 +150,25 @@ def _get_environment():
 
 def _can_manage_applications():
     return any(role not in READ_ONLY_ROLES for role in (g.user.get("roles") or []))
+
+
+def _can_delete_application(deployment):
+    """Creator of the app (id written at its creation) or admin of the project."""
+    if not _can_manage_applications():
+        return False
+    if PROJECT_ADMIN_ROLES & set(g.user.get("roles") or []):
+        return True
+    owner_id = (deployment.metadata.annotations or {}).get(OWNER_ID_ANNOTATION)
+    return bool(owner_id) and owner_id == g.user.get("id")
+
+
+def _delete_if_present(delete, name):
+    """Delete an object of an app ; already gone (404) is not an error."""
+    try:
+        delete(name)
+    except ApiException as api_exception:
+        if api_exception.status != 404:
+            raise
 
 
 def _host(app_name, environment):
@@ -511,6 +547,7 @@ def _describe_application(deployment, pods, environment):
         "status": status,
         "message": message,
         "url": None if internal or not environment else _public_url(name, environment),
+        "can_delete": _can_delete_application(deployment),
     }
 
 
@@ -576,8 +613,8 @@ def create_apps_blueprint(login_required):
             return jsonify({"error": "No project selected"}), 400
         try:
             environment = _get_environment()
-        except (requests.RequestException, ValueError):
-            return jsonify({"error": "Keystone unavailable"}), 502
+        except (requests.RequestException, ValueError) as exception:
+            return _keystone_error(exception)
 
         payload = {
             "applications": [],
@@ -618,8 +655,8 @@ def create_apps_blueprint(login_required):
             return jsonify({"error": "A role other than reader is needed in this project"}), 403
         try:
             environment = _get_environment()
-        except (requests.RequestException, ValueError):
-            return jsonify({"error": "Keystone unavailable"}), 502
+        except (requests.RequestException, ValueError) as exception:
+            return _keystone_error(exception)
         if environment is None:
             return jsonify({"error": "This project is not an environment with the service apps"}), 403
 
@@ -733,5 +770,70 @@ def create_apps_blueprint(login_required):
             return _error_response(api_exception)
 
         return jsonify({"name": app_name, "replicas": replicas}), 200
+
+    @apps_blueprint.route("/apps/<app_name>", methods=["DELETE"])
+    @login_required
+    def delete_application(app_name):
+        """Remove an app : Ingress, Deployment, Service, Secret of its variables. Volume only with ?delete_volume=true."""
+        apis = _get_kubernetes_apis()
+        if apis is None:
+            return _platform_error()
+
+        namespace = _namespace_of_project()
+        if namespace is None:
+            return jsonify({"error": "No project selected"}), 400
+        if not APP_NAME_PATTERN.match(app_name):
+            return jsonify({"error": "Application not found"}), 404
+        delete_volume = request.args.get("delete_volume") == "true"
+
+        # The namespace comes from the project of the token : an app of another project is never reached
+        try:
+            deployment = apis["apps"].read_namespaced_deployment(app_name, namespace)
+        except ApiException as api_exception:
+            if api_exception.status in (403, 404):
+                return jsonify({"error": "Application not found"}), 404
+            return _error_response(api_exception)
+        if not _can_delete_application(deployment):
+            return jsonify({"error": "Only the creator of the app or an admin of the project can remove it"}), 403
+
+        # Names read in the Deployment written by Flask : Flask never lists nor reads the Secrets
+        pod_spec = deployment.spec.template.spec
+        secret_names = [
+            env_from.secret_ref.name
+            for container in pod_spec.containers
+            for env_from in (container.env_from or [])
+            if env_from.secret_ref and env_from.secret_ref.name.startswith(f"{app_name}-env-")
+        ]
+        claim_names = [
+            volume.persistent_volume_claim.claim_name
+            for volume in (pod_spec.volumes or [])
+            if volume.persistent_volume_claim and volume.persistent_volume_claim.claim_name == f"{app_name}-data"
+        ]
+
+        core_api = apis["core"]
+        try:
+            # Route first : nothing reaches the app any more while it is removed
+            _delete_if_present(lambda name: apis["networking"].delete_namespaced_ingress(name, namespace), app_name)
+            _delete_if_present(
+                lambda name: apis["apps"].delete_namespaced_deployment(name, namespace, propagation_policy="Background"),
+                app_name,
+            )
+            _delete_if_present(lambda name: core_api.delete_namespaced_service(name, namespace), app_name)
+            for secret_name in secret_names:
+                _delete_if_present(lambda name: core_api.delete_namespaced_secret(name, namespace), secret_name)
+            # The volume goes once its pod is stopped (protection of Kubernetes). StorageClass apps-volumes in Retain :
+            # its files stay on the disk of the machine until an admin removes them.
+            if delete_volume:
+                for claim_name in claim_names:
+                    _delete_if_present(
+                        lambda name: core_api.delete_namespaced_persistent_volume_claim(name, namespace), claim_name
+                    )
+        except ApiException as api_exception:
+            return _error_response(api_exception)
+
+        volume = None
+        if claim_names:
+            volume = "deleted" if delete_volume else "kept"
+        return jsonify({"name": app_name, "volume": volume}), 200
 
     return apps_blueprint

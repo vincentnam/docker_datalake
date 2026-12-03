@@ -3,8 +3,9 @@
 # does not start), and set the rules of the namespace (quota, resources, network).
 # Never bound to the whole cluster : Flask binds it in each namespace it creates (RoleBinding flask-app-apps, allowed
 # by the verb "bind" of clusterrole_flask_app_apps_namespaces.yml). Its reads stay in the namespaces of the apps.
-# No delete : an app is stopped, never removed (removal later, with the --hard-reset option).
-# Secrets : create only, the variables of an app are never read back.
+# Delete : only the objects of an app (removed from the web GUI by its creator or an admin of the project), never the
+# rules of the namespace (quota, resources, network, RoleBinding).
+# Secrets : create and delete only, the variables of an app are never read back.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -15,22 +16,22 @@ metadata:
 rules:
   - apiGroups: ["apps"]
     resources: ["deployments"]
-    verbs: ["get", "list", "create"]
+    verbs: ["get", "list", "create", "delete"]
   - apiGroups: ["apps"]
     resources: ["deployments/scale"]
     verbs: ["get", "patch"]
   - apiGroups: [""]
     resources: ["services", "persistentvolumeclaims"]
-    verbs: ["get", "list", "create"]
+    verbs: ["get", "list", "create", "delete"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["create"]
+    verbs: ["create", "delete"]
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
-    verbs: ["get", "list", "create"]
+    verbs: ["get", "list", "create", "delete"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "create", "patch"]
