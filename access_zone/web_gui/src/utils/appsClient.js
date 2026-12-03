@@ -10,21 +10,27 @@ const readError = async (response) => {
   }
 };
 
-// Applications of the current project, and whether the user can create / start / stop them
+// Applications of the current project, its environment (null when the project has not the service apps),
+// the end of the host of its public apps, and whether the user can create / start / stop them
 export const listApplications = async () => {
   const response = await apiFetch("/apps", { method: "GET" });
   if (!response.ok) throw new Error(await readError(response));
   const data = await response.json();
   return {
     applications: Array.isArray(data.applications) ? data.applications : [],
+    environment: data.environment || null,
+    hostSuffix: data.host_suffix || null,
     canManage: Boolean(data.can_manage),
   };
 };
 
-export const createApplication = async ({ name, image, port }) => {
+// internal : no public address, only the apps of the environment reach it at <name>:<port> (database...)
+// volume : {path, size in Gi} or null
+// variables : [{name, value}], written in a Secret of the app, never shown again
+export const createApplication = async ({ name, image, port, internal, volume, variables }) => {
   const response = await apiFetch("/apps", {
     method: "POST",
-    body: JSON.stringify({ name, image, port }),
+    body: JSON.stringify({ name, image, port, internal, volume, variables }),
   });
   if (!response.ok) throw new Error(await readError(response));
   return response.json();

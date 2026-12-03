@@ -15,8 +15,8 @@ Two ways to log in, both answered by Flask with the identity and the groups of t
   then the Keycloak groups of the user.
 
 - AIRFLOW_ADMIN (local Keystone account only) : ADMIN, every team.
-- member of at least one group SHARED_GROUP_PREFIX* that is a team of this Airflow : OP,
-  teams = these groups.
+- member of at least one group that is a team of this Airflow (environment with the service
+  airflow, group and team of the same name) : OP, teams = these groups.
 - anyone else : refused.
 The teams are written in the JWT : a group change applies at the next login.
 """
@@ -184,19 +184,16 @@ def _user_from_flask(payload):
     if not payload.get("authenticated") or not authenticated_username:
         return None
 
-    # Teams = the shared groups of the user that are teams of this Airflow (a new group becomes a team at the next -r)
-    prefix = os.environ.get("SHARED_GROUP_PREFIX", "airflow-")
+    # Teams = the groups of the user that are teams of this Airflow (a new environment becomes a team at the next -r)
     existing_teams = Team.get_all_team_names()
-    teams = sorted(
-        group for group in groups if isinstance(group, str) and group.startswith(prefix) and group in existing_teams
-    )
+    teams = sorted(group for group in groups if isinstance(group, str) and group in existing_teams)
     # Admin = the local Keystone account AIRFLOW_ADMIN only : a federated user with the same name is not admin
     if source == "keystone_local" and authenticated_username == os.environ.get("AIRFLOW_ADMIN", ""):
         role = "ADMIN"
     elif teams:
         role = "OP"
     else:
-        log.warning("%s is in no team of Airflow (groups %s*), access refused", authenticated_username, prefix)
+        log.warning("%s is in no team of Airflow, access refused", authenticated_username)
         return None
     return SimpleAuthManagerUser(username=authenticated_username, role=role, teams=teams)
 
@@ -230,8 +227,8 @@ class DatalakeAuthManager(SimpleAuthManager):
         return login_url
 
     def _get_teams(self) -> set[str]:
-        # The teams are the shared groups of Keystone. The deployment declares one bundle per group
-        # and creates the teams in the database from it (airflow teams sync) : both lists are the same.
+        # The teams are the environments with the service airflow. The deployment declares one bundle per
+        # environment and creates the teams in the database from it (airflow teams sync) : both lists are the same.
         return Team.get_all_team_names()
 
     # Global connections, variables and pools (no team) serve the shared DAGs :

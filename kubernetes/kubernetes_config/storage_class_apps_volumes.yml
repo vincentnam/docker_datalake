@@ -1,0 +1,12 @@
+# Volumes of the applications of the users (databases...) : one volume per app that asks for one, created by Flask.
+# Like the notebooks (storage_class_jupyter_users.yml) : local-path of k3s creates one folder per volume on the disk
+# of the machine (/var/lib/rancher/k3s/storage), writable by any UID (the apps run with UID 1000).
+# Retain : removing the volume of an app never removes its files (the local-path class of k3s is in Delete).
+# local-path does not enforce the size : the quota of the environment only counts the sizes asked for.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: apps-volumes
+provisioner: rancher.io/local-path
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain

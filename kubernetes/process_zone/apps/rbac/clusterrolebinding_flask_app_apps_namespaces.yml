@@ -1,16 +1,15 @@
-# Gives the role flask-app-apps (namespace datalake-apps) to the account of the Flask pods (namespace datalake)
+# Gives the role flask-app-apps-namespaces (whole cluster) to the account of the Flask pods (namespace datalake)
 apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
+kind: ClusterRoleBinding
 metadata:
-  name: flask-app-apps
-  namespace: datalake-apps
+  name: flask-app-apps-namespaces
   labels:
     app.kubernetes.io/name: flask-app
     app.kubernetes.io/part-of: access-zone
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: flask-app-apps
+  kind: ClusterRole
+  name: flask-app-apps-namespaces
 subjects:
   - kind: ServiceAccount
     name: flask-app

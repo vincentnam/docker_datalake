@@ -40,11 +40,6 @@ if [ -z "$AIRFLOW_POSTGRES_PASSWORD" ]; then
   exit 1
 fi
 
-if [ -z "$SHARED_GROUP_PREFIX" ]; then
-  echo "Set the shared group prefix in conf.env file."
-  exit 1
-fi
-
 if [ -z "$WEB_GUI_URL" ]; then
   echo "Set the web GUI URL in conf.env file."
   exit 1
@@ -201,8 +196,6 @@ spec:
         value: "$AIRFLOW_SWIFT_USER"
       - name: AIRFLOW_SWIFT_PROJECT
         value: "$AIRFLOW_SWIFT_PROJECT"
-      - name: SHARED_GROUP_PREFIX
-        value: "$SHARED_GROUP_PREFIX"
       - name: AIRFLOW_ADMIN
         value: "$AIRFLOW_ADMIN"
     secret:

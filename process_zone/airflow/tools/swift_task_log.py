@@ -4,8 +4,8 @@ Used with [logging] logging_config_class = swift_task_log.LOGGING_CONFIG and
 [logging] remote_logging left to False : Airflow takes REMOTE_TASK_LOG from
 this module by itself (the workers upload, the API server reads).
 
-The log of a task goes next to the DAGs of its team : project chosen from the
-team prefix of the DAG id (datalake_swift.project_of_dag), shared project otherwise.
+The log of a task goes next to the DAGs of its team : project of the team found
+in the DAG id (<team>__..., datalake_swift.project_of_dag), Airflow project otherwise.
 """
 
 import logging

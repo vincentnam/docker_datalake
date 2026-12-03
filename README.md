@@ -134,9 +134,20 @@ Change every 'ChangeMe' value and every password before deploying, and never com
 | 'FEDERATED_ROLE' | Role each federated user gets on their own project.                                                                                                                                                                          | FEDERATED_ROLE="bucket_owner" |
 | 'FEDERATED_GROUP' | Keycloak group that gives access to the data lake. A user removed from it is refused at the next login, and their data is kept. | FEDERATED_GROUP="datalake_users" |
 | 'FEDERATED_PROJECT' | Keystone project used by the federation mapping.                                                                                                                                                                             | FEDERATED_PROJECT="federated" |
-| 'SHARED_GROUP_PREFIX' | Prefix of the shared groups. A group named with it shares the Keystone project of the same name. The Keystone bootstrap creates the group and its project for each Keycloak group with this prefix (bundled Keycloak only). Federated users join their groups at each login; local users are added by hand. | SHARED_GROUP_PREFIX="airflow-" |
 | 'KEYCLOAK_SAMPLE_USER' | Sample user created in the bundled realm, for development.                                                                                                                                                                   | KEYCLOAK_SAMPLE_USER="datalake-user" |
 | 'KEYCLOAK_SAMPLE_PASSWORD' | Password of the sample user.                                                                                                                                                                                                 | KEYCLOAK_SAMPLE_PASSWORD="ChangeMe_datalake_user" |
+
+Environments: an environment is a Keystone project and a Keystone group of the same name (domain 'Default'), the group having the 'member' role on the project. Its project is tagged with its services: 'rawdata' (the environment exists, Swift storage), 'airflow' (team of the shared Airflow), 'apps' (web applications). With the bundled Keycloak, give roles of the client 'KEYCLOAK_CLIENT_ID' ('rawdata', 'airflow', 'apps') to a Keycloak group: the Keystone bootstrap creates the environment and adds the tags at each run, and federated users join the group at each login. Otherwise (Keystone only, remote Keycloak), create it by hand:
+
+```bash
+openstack project create --domain Default --tag rawdata mobilite
+openstack group create --domain Default mobilite
+openstack role add --group mobilite --group-domain Default --project mobilite --project-domain Default member
+openstack project set --domain Default --tag airflow --tag apps mobilite
+openstack group add user --group-domain Default --user-domain Default mobilite alice
+```
+
+Names: 3 to 50 lowercase letters, digits and single '-', without 'name' inside. Nothing is removed by the bootstrap: to turn a service off, 'openstack project unset --domain Default --tag airflow mobilite'. A name already used by a Keystone project or group that is not tagged 'rawdata' is refused; to make it an environment, 'openstack project set --domain Default --tag rawdata <name>'.
 
 ### Flask API
 
@@ -168,13 +179,13 @@ Change every 'ChangeMe' value and every password before deploying, and never com
 
 ### Airflow (Kubernetes platform only)
 
-One shared Airflow with teams (multi-team). A team is a shared group ('SHARED_GROUP_PREFIX'). Its DAGs go in the 'dags' container of its project, and their ids start with '<team>__'. The shared DAGs go in the 'dags' container of 'AIRFLOW_SWIFT_PROJECT'. Task logs go to 'dags/logs/' of the same project. Users log in with their local Keystone account, or by SSO when the federation is on (button on the Airflow login page). Flask checks the user and returns their groups : the teams of a user are their shared groups (Keycloak groups for SSO, read in the ID token : the "groups" mapper of the Keycloak client must add them to the ID token). Only the local account 'AIRFLOW_ADMIN' is admin.
+One shared Airflow with teams (multi-team). A team is an environment tagged 'airflow' (see Environments in [Keycloak / Keystone federation (OIDC)](#keycloak--keystone-federation-oidc)). Its DAGs go in the 'dags' container of the project of the environment, and their ids start with '<team>__'. The shared DAGs go in the 'dags' container of 'AIRFLOW_SWIFT_PROJECT', and their ids have no '__'. Task logs go to 'dags/logs/' of the same container. The Airflow service account ('AIRFLOW_SWIFT_USER') has no role on the project of a team: the Keystone bootstrap opens only its 'dags' container to it (Swift ACL), so its password, readable by the code of every team, never opens the data of an environment. Teams are no security boundary: the code of a team can still read the DAGs, logs, connections and variables of the other teams (Airflow trusts the DAG authors). Users log in with their local Keystone account, or by SSO when the federation is on (button on the Airflow login page). Flask checks the user and returns their groups : the teams of a user are their groups that are teams (Keycloak groups for SSO, read in the ID token : the "groups" mapper of the Keycloak client must add them to the ID token). Only the local account 'AIRFLOW_ADMIN' is admin.
 
 | Variable | Description | Example |
 |---|---|---|
 | 'AIRFLOW_ADMIN' | Local Keystone account with Airflow admin rights, created by the Keystone bootstrap with no Keystone role. | AIRFLOW_ADMIN="airflow-admin" |
 | 'AIRFLOW_ADMIN_PASSWORD' | Password of 'AIRFLOW_ADMIN'. | AIRFLOW_ADMIN_PASSWORD="ChangeMe_airflow_admin" |
-| 'AIRFLOW_SWIFT_USER' | Keystone service account of Airflow. It reads the DAGs and writes the task logs, with the member role on 'AIRFLOW_SWIFT_PROJECT' and on every team project. | AIRFLOW_SWIFT_USER="airflow" |
+| 'AIRFLOW_SWIFT_USER' | Keystone service account of Airflow. It reads the DAGs and writes the task logs, with the member role on 'AIRFLOW_SWIFT_PROJECT' only; the 'dags' container of each team is opened to it by a Swift ACL. | AIRFLOW_SWIFT_USER="airflow" |
 | 'AIRFLOW_SWIFT_PASSWORD' | Password of 'AIRFLOW_SWIFT_USER'. | AIRFLOW_SWIFT_PASSWORD="ChangeMe_airflow_swift" |
 | 'AIRFLOW_SWIFT_PROJECT' | Keystone project of the shared DAGs. Give the member role on it to the users who write shared DAGs. | AIRFLOW_SWIFT_PROJECT="airflow" |
 | 'AIRFLOW_POSTGRES_PASSWORD' | Password of the PostgreSQL database of Airflow. It goes in a URL: no '@', ':', '/', '?' or '#'. | AIRFLOW_POSTGRES_PASSWORD="ChangeMe_airflow_postgres" |
@@ -185,27 +196,41 @@ One shared Airflow with teams (multi-team). A team is a shared group ('SHARED_GR
 
 ### Web applications (Kubernetes platform only)
 
-The users deploy their own containers (Streamlit, Dash, Shiny...) from the web GUI ('Applications' page). An app is a name, a public image and a port. Flask creates one Deployment and one Service per app in the 'datalake-apps' namespace, and the app is served at '/apps/<project>-<name>/'. Only the roles admin, bucket_owner and bucket_admin of the current project can deploy, start and stop the apps. An app is stopped (0 replica), never removed.
+The users deploy their own containers (Streamlit, Dash, Shiny, databases...) from the web GUI ('Applications' page), in the environments that have the service apps: Keystone project tagged 'rawdata' and 'apps' (see the environments in [Keycloak / Keystone federation](#keycloak--keystone-federation-oidc)). Every role of the project but reader can deploy, start and stop the apps. An app is stopped (0 replica), never removed.
+
+Each environment gets its own namespace, 'datalake-apps-<project id>', created by Flask with the first app of the environment: Pod Security restricted, quota, default resources and network rules, written again at each new app (a change of 'conf.env' applies at the next app of each environment). An app is a name, a public image, a port, and optionally a volume and environment variables:
+- public app: served at the root of its own domain, '<app>.<environment>.<KUBE_APPS_DOMAIN>', on the scheme and port of the web GUI (Ingress read by Traefik). It never shares the origin (token, session) of the web GUI. Its full address is in 'DATALAKE_APP_URL'.
+- internal app (database...): no address, the apps of the same environment reach it at '<app>:<port>'.
+- volume: a folder of the container kept across restarts (StorageClass 'apps-volumes', folder on the disk of the machine, kept when the volume is removed by hand). An app with a volume is updated by stopping the old pod first, never two pods on the same data.
+- variables: written in a Secret of the app, never shown again. The presets of the page (PostgreSQL, MariaDB, MongoDB) fill them with random passwords.
 
 What the image must do:
-- run without root: the namespace enforces the Pod Security level restricted, and the app runs with UID 1000
-- listen on the given port, and serve its pages under the prefix given in 'DATALAKE_APP_PATH' (the port is in 'DATALAKE_APP_PORT'). Streamlit example:
+- run without root: the app runs with UID 1000 (Pod Security restricted)
+- listen on the given port, 1024 or more (also in 'DATALAKE_APP_PORT'). Streamlit example:
 
 ```bash
-streamlit run app.py --server.port "$DATALAKE_APP_PORT" --server.baseUrlPath "$DATALAKE_APP_PATH"
+streamlit run app.py --server.port "$DATALAKE_APP_PORT"
 ```
 
-The apps can only reach the public internet: no Swift, no Keystone, no other service of the cluster. There is no login in front of an app yet: anyone who reaches the data lake can open it.
+Out of their environment, the apps can only reach the public internet: no Swift, no Keystone, no other service of the cluster, no private network, nor the addresses of 'APPS_EGRESS_EXCEPT'. There is no login in front of a public app yet: anyone who reaches the data lake can open it.
+
+Flask writes these objects with its ServiceAccount 'flask-app': rights in 'kubernetes/process_zone/apps/rbac/', bounded by the ValidatingAdmissionPolicy of 'kubernetes/process_zone/apps/admission/' (only its own namespaces, only hosts under 'KUBE_APPS_DOMAIN', only ClusterIP Services).
+
+'KUBE_APPS_DOMAIN' must never be the domain of the web GUI or a parent of it. In production, use a registrable domain of its own (e.g. 'datalake-apps.org', not 'apps.datalake.org': apps under the domain of the data lake could set cookies for it) with a wildcard DNS record '*.<KUBE_APPS_DOMAIN>' to the machine. For tests, 'apps.localhost' needs no DNS: the browsers send every '*.localhost' to the machine itself.
 
 | Variable | Description | Example |
 |---|---|---|
-| 'APPS_QUOTA_CPU' | Total CPU of the running apps (sum of their limits). | APPS_QUOTA_CPU="4" |
-| 'APPS_QUOTA_MEMORY' | Total memory of the running apps (sum of their limits). | APPS_QUOTA_MEMORY="4Gi" |
-| 'APPS_QUOTA_PODS' | Maximum number of running apps. | APPS_QUOTA_PODS="10" |
+| 'KUBE_APPS_DOMAIN' | Domain of the public apps: '<app>.<environment>.<KUBE_APPS_DOMAIN>'. | KUBE_APPS_DOMAIN="apps.localhost" |
+| 'APPS_QUOTA_CPU' | Total CPU of the running apps of one environment (sum of their limits). | APPS_QUOTA_CPU="4" |
+| 'APPS_QUOTA_MEMORY' | Total memory of the running apps of one environment (sum of their limits). | APPS_QUOTA_MEMORY="8Gi" |
+| 'APPS_QUOTA_PODS' | Maximum number of running apps of one environment. | APPS_QUOTA_PODS="10" |
+| 'APPS_QUOTA_STORAGE' | Total size of the volumes of one environment (local-path does not enforce the size of a volume, only this total of the sizes asked for). | APPS_QUOTA_STORAGE="20Gi" |
+| 'APPS_QUOTA_VOLUMES' | Maximum number of volumes of one environment. | APPS_QUOTA_VOLUMES="5" |
 | 'APPS_CPU_REQUEST' | CPU reserved on the node for each app. | APPS_CPU_REQUEST="50m" |
 | 'APPS_CPU_LIMIT' | Maximum CPU of each app. | APPS_CPU_LIMIT="500m" |
 | 'APPS_MEMORY_REQUEST' | Memory reserved on the node for each app. | APPS_MEMORY_REQUEST="128Mi" |
-| 'APPS_MEMORY_LIMIT' | Maximum memory of each app. | APPS_MEMORY_LIMIT="512Mi" |
+| 'APPS_MEMORY_LIMIT' | Maximum memory of each app. | APPS_MEMORY_LIMIT="2Gi" |
+| 'APPS_EGRESS_EXCEPT' | Addresses the apps never reach, on top of the private ranges: the public IP of the machine for instance. CIDR list separated by commas, empty = none. | APPS_EGRESS_EXCEPT="203.0.113.10/32" |
 
 ### Kubernetes platform only
 
@@ -270,7 +295,7 @@ WSL is for testing only, not for production.
 
 ### Access the services (Traefik)
 
-Traefik, the Ingress controller bundled with k3s, is the only entry point of the cluster. It listens on 'KUBE_PUBLIC_PORT' (7000, like the docker-compose nginx) and sends every request to the 'nginx-proxy' Service, which routes by path ('/' to the web GUI, '/api/' to Flask, '/hub/' to JupyterHub, '/airflow/' to Airflow, '/apps/<app>/' to the web applications of the users).
+Traefik, the Ingress controller bundled with k3s, is the only entry point of the cluster. It listens on 'KUBE_PUBLIC_PORT' (7000, like the docker-compose nginx) and sends every request to the 'nginx-proxy' Service, which routes by path ('/' to the web GUI, '/api/' to Flask, '/hub/' to JupyterHub, '/airflow/' to Airflow). The public web applications of the users have their own hosts, '<app>.<environment>.<KUBE_APPS_DOMAIN>': Traefik sends them straight to the Service of the app (Ingress created by Flask, chosen before the catch-all rule of 'ingress_datalake.yml').
 
 JupyterHub is installed with the official Zero to JupyterHub chart, by k3s itself ('HelmChart' object generated by 'kubernetes/process_zone/jupyter/create_conf.sh', no helm tool needed), in the 'datalake-jupyter' namespace. It uses the Flask authenticator and login templates of 'process_zone/jupyter/'. Chart version, notebook image and sizes are set in the 'KUBERNETES CONF' section of 'conf.env'. Open http://localhost:7000/hub/. The other services ('nginx-proxy' included) are only reachable inside the cluster.
 

@@ -1,10 +1,12 @@
 """Airflow DAG bundle reading the DAG files from Swift (no S3 API needed).
 
 One bundle per Swift project, declared in [dag_processor] dag_bundle_config_list :
-    {"name": "shared", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project": "airflow"}}
-    {"name": "airflow-x", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project": "airflow-x"},
-     "team_name": "airflow-x"}
-A team bundle has the name of its team (airflow_local_settings.dag_policy reads it from the path).
+    {"name": "shared", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {}}
+    {"name": "mobilite", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project_id": "<id>"},
+     "team_name": "mobilite"}
+The shared bundle reads the container dags of the Airflow project (AIRFLOW_SWIFT_PROJECT). A team
+bundle has the name of its team (airflow_local_settings.dag_policy reads it from the path) and reads
+the container dags of the project of the team, opened to the service account by a Swift ACL.
 """
 
 import hashlib
@@ -53,9 +55,9 @@ class SwiftDagBundle(BaseDagBundle):
 
     supports_versioning = False
 
-    def __init__(self, *, project: str, **kwargs) -> None:
+    def __init__(self, *, project_id: str | None = None, **kwargs) -> None:
         super().__init__(**kwargs)
-        self.project = project
+        self.project_id = project_id
 
     @property
     def path(self) -> Path:
@@ -67,8 +69,11 @@ class SwiftDagBundle(BaseDagBundle):
     def initialize(self) -> None:
         with self.lock():
             self.path.mkdir(parents=True, exist_ok=True)
-            token, container_url = get_swift_session(self.project)
-            ensure_container(token, container_url)
+            token, container_url = get_swift_session(self.project_id)
+            # The service account can only create the container of its own project : the container
+            # of a team is created with its ACL by the Keystone bootstrap
+            if not self.project_id:
+                ensure_container(token, container_url)
             self.refresh()
         super().initialize()
 
@@ -77,7 +82,7 @@ class SwiftDagBundle(BaseDagBundle):
             raise ValueError("SwiftDagBundle has no versions")
 
         with self.lock():
-            token, container_url = get_swift_session(self.project)
+            token, container_url = get_swift_session(self.project_id)
             local_root = self.path.resolve()
             swift_files = set()
 

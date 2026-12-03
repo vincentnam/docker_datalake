@@ -283,6 +283,11 @@ elif [ "$PLATFORM" = "kubernetes" ]; then
     exit 1
   fi
 
+  if [ -z "${KUBE_APPS_DOMAIN:-}" ]; then
+    echo "Set the domain of the applications in conf.env file."
+    exit 1
+  fi
+
   if [ -z "${AIRFLOW_POSTGRES_VERSION:-}" ]; then
     echo "Set the Airflow PostgreSQL version in conf.env file."
     exit 1
@@ -418,7 +423,7 @@ elif [ "$PLATFORM" = "kubernetes" ]; then
     export SWIFT_CONF_HASH="$(cat $OPENSTACKSWIFT_KUBE_PATH/volumes/*.yml | sha256sum | cut -c1-16)"
     export MARIADB_CONF_HASH="$(cat $OPENSTACKKEYSTONE_KUBE_PATH/volumes/secret_mariadb_env.yml | sha256sum | cut -c1-16)"
     export KEYSTONE_CONF_HASH="$(cat $OPENSTACKKEYSTONE_KUBE_PATH/volumes/*keystone*.yml | sha256sum | cut -c1-16)"
-    export FLASK_CONF_HASH="$(cat $ACCESS_ZONE_KUBE_PATH/volumes/*flask_env.yml | sha256sum | cut -c1-16)"
+    export FLASK_CONF_HASH="$(cat $ACCESS_ZONE_KUBE_PATH/volumes/*flask_env.yml $APPS_KUBE_PATH/volumes/configmap_apps_settings.yml | sha256sum | cut -c1-16)"
     export WEB_GUI_CONF_HASH="$(cat $ACCESS_ZONE_KUBE_PATH/volumes/configmap_web_gui_nginx.yml | sha256sum | cut -c1-16)"
     export NGINX_PROXY_CONF_HASH="$(cat $ACCESS_ZONE_KUBE_PATH/volumes/configmap_nginx_proxy.yml | sha256sum | cut -c1-16)"
     export AIRFLOW_POSTGRES_CONF_HASH="$(cat $AIRFLOW_KUBE_PATH/volumes/secret_airflow_postgres.yml | sha256sum | cut -c1-16)"
@@ -428,7 +433,7 @@ elif [ "$PLATFORM" = "kubernetes" ]; then
 
     VARS='${SWIFT_STORAGE_REPLICAS} ${SWIFT_PROXY_REPLICAS} ${SWIFT_STORAGE_REQUEST} ${MARIADB_VERSION} ${MARIADB_STORAGE_REQUEST} ${KEYSTONE_TAG} ${KEYCLOAK_VERSION} ${KEYCLOAK_STORAGE_REQUEST} ${KEYCLOAK_HOST_PORT} ${APP_TAG}'
     VARS="$VARS"' ${SWIFT_CONF_HASH} ${MARIADB_CONF_HASH} ${KEYSTONE_CONF_HASH} ${KEYCLOAK_CONF_HASH} ${FLASK_CONF_HASH} ${WEB_GUI_CONF_HASH} ${NGINX_PROXY_CONF_HASH}'
-    VARS="$VARS"' ${KUBE_PUBLIC_PORT}'
+    VARS="$VARS"' ${KUBE_PUBLIC_PORT} ${KUBE_APPS_DOMAIN}'
     VARS="$VARS"' ${AIRFLOW_POSTGRES_VERSION} ${AIRFLOW_POSTGRES_STORAGE_REQUEST} ${AIRFLOW_POSTGRES_CONF_HASH} ${AIRFLOW_DAG_BUNDLES}'
 
 
@@ -483,13 +488,18 @@ elif [ "$PLATFORM" = "kubernetes" ]; then
     kubectl apply --server-side -f $JUPYTER_KUBE_PATH/volumes/
 
     ###################################
-    # USERS APPLICATIONS (namespace datalake-apps)
+    # USERS APPLICATIONS (one namespace per environment, created by Flask)
     ###################################
-    # Before the REST API : its pods run with the ServiceAccount flask-app (rbac/), which creates the apps.
-    # The apps themselves are created by Flask (web GUI, "Applications Web"), never by this script.
-    kubectl apply --server-side -f $APPS_KUBE_PATH/namespace_datalake_apps.yml
-    kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/ -f $APPS_KUBE_PATH/network/
-    kubectl apply --server-side -f $APPS_KUBE_PATH/volumes/
+    # Before the REST API : its pods run with the ServiceAccount flask-app (rbac/), and read apps-settings (volumes/).
+    # The namespaces datalake-apps-<project id> and the apps are created by Flask (web GUI, "Applications Web"),
+    # never by this script. The admission policy bounds what flask-app writes (admission/).
+    kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/serviceaccount_flask_app.yml
+    kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/clusterrole_flask_app_apps.yml
+    kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/clusterrole_flask_app_apps_namespaces.yml
+    kubectl apply --server-side -f $APPS_KUBE_PATH/rbac/clusterrolebinding_flask_app_apps_namespaces.yml
+    envsubst "$VARS" < $APPS_KUBE_PATH/admission/validatingadmissionpolicy_flask_app_apps.yml | kubectl apply --server-side -f -
+    kubectl apply --server-side -f $DISK_CONFIG_PATH/storage_class_apps_volumes.yml
+    kubectl apply --server-side -f $APPS_KUBE_PATH/volumes/configmap_apps_settings.yml
 
     ###################################
     # REST API + WEB GUI + NGINX PROXY
@@ -512,17 +522,20 @@ elif [ "$PLATFORM" = "kubernetes" ]; then
     # AIRFLOW (official chart, shared multi-team)
     ###################################
     # Last : it waits for the Keystone bootstrap, the rest of the data lake does not depend on Airflow.
-    # The teams are the shared groups of Keystone : the bootstrap Job gives the service account its roles on
-    # their projects, then writes them in its log (AIRFLOW_TEAMS=...). One DAG bundle per team (bundle name =
-    # team name = project of its DAGs), plus the shared bundle. A new group needs a new -r.
+    # The teams are the environments with the service airflow (Keystone projects tagged airflow) : the bootstrap
+    # Job opens their container dags to the service account, then writes them in its log
+    # (AIRFLOW_TEAMS=<team>:<project id> ...). One DAG bundle per team (bundle name = team name, container dags
+    # of its project), plus the shared bundle (container dags of AIRFLOW_SWIFT_PROJECT). A new team needs a new -r.
     if ! kubectl -n datalake wait --for=condition=complete job/keystone-bootstrap --timeout=900s; then
       echo "Keystone bootstrap not complete : Airflow not deployed (kubectl -n datalake logs job/keystone-bootstrap)"
       exit 1
     fi
     AIRFLOW_TEAMS="$(kubectl -n datalake logs job/keystone-bootstrap | sed -n 's/^AIRFLOW_TEAMS=//p' | tail -n 1)"
-    AIRFLOW_DAG_BUNDLES='[{"name": "shared", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project": "'"$AIRFLOW_SWIFT_PROJECT"'"}}'
+    AIRFLOW_DAG_BUNDLES='[{"name": "shared", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {}}'
     for team in $AIRFLOW_TEAMS; do
-      AIRFLOW_DAG_BUNDLES="$AIRFLOW_DAG_BUNDLES"', {"name": "'"$team"'", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project": "'"$team"'"}, "team_name": "'"$team"'"}'
+      team_name="${team%%:*}"
+      team_project_id="${team#*:}"
+      AIRFLOW_DAG_BUNDLES="$AIRFLOW_DAG_BUNDLES"', {"name": "'"$team_name"'", "classpath": "swift_dag_bundle.SwiftDagBundle", "kwargs": {"project_id": "'"$team_project_id"'"}, "team_name": "'"$team_name"'"}'
     done
     export AIRFLOW_DAG_BUNDLES="$AIRFLOW_DAG_BUNDLES]"
     echo "Airflow teams :${AIRFLOW_TEAMS:- none}"

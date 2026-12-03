@@ -49,8 +49,10 @@ echo "OS_PASSWORD : $OS_PASSWORD"
 : "${FEDERATED_GROUP:=datalake_users}"
 : "${FEDERATED_PROJECT:=federated}"
 : "${FEDERATED_ROLE:=member}"
-# Shared groups : Keycloak groups "<prefix><name>" copied into Keystone (group + project)
-: "${SHARED_GROUP_PREFIX:=airflow-}"
+# Environments : a Keystone project + a Keystone group of the same name (Default), the project
+# tagged with the services of the environment (rawdata, airflow, apps). Synced from the roles
+# of the Keystone client given to the Keycloak groups (bundled Keycloak), else created by hand.
+: "${KEYCLOAK_CLIENT_ID:=keystone}"
 : "${DEPLOY_KEYCLOAK:=true}"
 : "${KEYCLOAK_URL:=http://keycloak:8080}"
 : "${KEYCLOAK_REALM:=datalake}"
@@ -243,6 +245,156 @@ if [ "$FEDERATION_ENABLED_LC" = "true" ]; then
         openstack identity provider set --remote-id "$KEYCLOAK_ISSUER" "$KEYCLOAK_IDP_ID" >/dev/null
     fi
 
+    # Environments : every Keycloak group holding roles of the Keystone client
+    # (KEYCLOAK_CLIENT_ID) is an environment. Role rawdata = the environment exists
+    # (Keystone project + Keystone group of the same name in Default, the group
+    # having WRITER_ROLE on the project = Swift storage of the environment). Roles
+    # airflow and apps = services of the environment. Each role becomes a tag of
+    # the project, the reference in every mode (Keystone only and remote Keycloak :
+    # tags set by hand, openstack project set --tag <service> <environment>).
+    # Read with the admin account of the bundled Keycloak, which also creates the
+    # missing client roles. Nothing is ever removed : a role taken away in Keycloak
+    # keeps its tag (openstack project unset --tag <service> <environment>), a group
+    # deleted in Keycloak keeps its Keystone group, project and data.
+    # A name already used in Keystone by a project or a group that is not an
+    # environment (no tag rawdata) is refused : a Keycloak group would otherwise
+    # give its members the roles of this Keystone group (the mapping below).
+    DEPLOY_KEYCLOAK_LC=$(printf '%s' "$DEPLOY_KEYCLOAK" | tr '[:upper:]' '[:lower:]')
+    if [ "$DEPLOY_KEYCLOAK_LC" = "true" ]; then
+        echo
+        echo "Syncing the environments of Keycloak (roles of the client '$KEYCLOAK_CLIENT_ID') to Keystone"
+        ENVIRONMENTS="$(openstack project list --domain Default --tags rawdata -f value -c Name)"
+        KEYCLOAK_ENVIRONMENTS_FILE="$(mktemp)"
+        if KEYCLOAK_ADMIN_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" python3 - "$KEYCLOAK_URL" "$KEYCLOAK_REALM" "$KEYCLOAK_ADMIN" "$KEYCLOAK_CLIENT_ID" > "$KEYCLOAK_ENVIRONMENTS_FILE" <<'PY'
+import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+keycloak_url, realm, admin, client_id = sys.argv[1:5]
+keycloak_url = keycloak_url.rstrip("/")
+# Services of an environment = roles of the Keystone client. rawdata first : it creates the environment.
+SERVICES = ["rawdata", "airflow", "apps"]
+
+# Admin token of the master realm (admin-cli). Keycloak may still be starting : retry 2.5 min.
+token_request = urllib.request.Request(
+    "%s/realms/master/protocol/openid-connect/token" % keycloak_url,
+    data=urllib.parse.urlencode({
+        "grant_type": "password",
+        "client_id": "admin-cli",
+        "username": admin,
+        "password": os.environ["KEYCLOAK_ADMIN_PASSWORD"],
+    }).encode())
+token = None
+for attempt in range(30):
+    try:
+        with urllib.request.urlopen(token_request, timeout=10) as response:
+            token = json.load(response)["access_token"]
+        break
+    except urllib.error.HTTPError as e:
+        sys.stderr.write("Keycloak refused the admin login: HTTP %s\n" % e.code)
+        sys.exit(1)
+    except (urllib.error.URLError, OSError) as e:
+        sys.stderr.write("Keycloak unavailable (%s), retrying in 5s...\n" % e)
+        time.sleep(5)
+if token is None:
+    sys.exit(1)
+
+def call(method, path, body=None):
+    request = urllib.request.Request(
+        "%s/admin/realms/%s%s" % (keycloak_url, realm, path),
+        data=json.dumps(body).encode() if body is not None else None,
+        method=method,
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        content = response.read()
+    return json.loads(content) if content else None
+
+# Client of Keystone : its missing roles are created (realm imported before the environments)
+clients = call("GET", "/clients?" + urllib.parse.urlencode({"clientId": client_id}))
+if not clients:
+    sys.stderr.write("Keycloak client '%s' not found in the realm '%s'\n" % (client_id, realm))
+    sys.exit(1)
+client_uuid = clients[0]["id"]
+client_roles = [role["name"] for role in call("GET", "/clients/%s/roles" % client_uuid)]
+for service in SERVICES:
+    if service not in client_roles:
+        sys.stderr.write("Creating the role '%s' of the Keycloak client '%s'\n" % (service, client_id))
+        call("POST", "/clients/%s/roles" % client_uuid, {
+            "name": service,
+            "description": "Service %s of the data lake, given to a group (environment)" % service,
+        })
+
+# Top-level groups of the realm, 100 per page. An environment name is a DNS label (host of the apps
+# <app>.<environment>.<domain>) and an Airflow team name : 3-50 lowercase letters, digits and single
+# "-", no "name" inside (Keystone reads it as a JSON group in the mapping and refuses the login).
+valid_name = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+first = 0
+while True:
+    page = call("GET", "/groups?" + urllib.parse.urlencode({"first": first, "max": 100, "briefRepresentation": "true"}))
+    for group in page:
+        group_roles = [role["name"] for role in call("GET", "/groups/%s/role-mappings/clients/%s" % (group["id"], client_uuid)) or []]
+        services = [service for service in SERVICES if service in group_roles]
+        if not services:
+            continue
+        name = group["name"]
+        if not valid_name.match(name) or not 3 <= len(name) <= 50 or "name" in name:
+            sys.stderr.write("Skipped Keycloak group '%s' : invalid environment name\n" % name)
+            continue
+        print(name, ",".join(services))
+    if len(page) < 100:
+        break
+    first += 100
+PY
+        then
+            while read -r environment_name environment_services; do
+                case ",$environment_services," in
+                    *,rawdata,*) ;;
+                    *)
+                        echo "WARNING: Keycloak group '$environment_name' has '$environment_services' without 'rawdata' : not an environment" >&2
+                        continue
+                        ;;
+                esac
+                if printf '%s\n' "$ENVIRONMENTS" | grep -qx "$environment_name"; then
+                    echo "Environment: $environment_name ($environment_services)"
+                elif openstack project show --domain Default "$environment_name" >/dev/null 2>&1 || openstack group show --domain Default "$environment_name" >/dev/null 2>&1; then
+                    echo "WARNING: '$environment_name' is already a Keystone project or group but not an environment (no tag rawdata) : not synced." >&2
+                    echo "         To make it an environment : openstack project set --domain Default --tag rawdata $environment_name" >&2
+                    continue
+                else
+                    echo "Creating environment: $environment_name ($environment_services)"
+                    openstack project create --domain Default --tag rawdata --description "Environment $environment_name (synced from Keycloak)" "$environment_name" >/dev/null
+                fi
+                if ! openstack group show --domain Default "$environment_name" >/dev/null 2>&1; then
+                    openstack group create --domain Default --description "Members of the environment $environment_name (synced from Keycloak)" "$environment_name" >/dev/null
+                fi
+                openstack role add --group "$environment_name" --group-domain Default --project "$environment_name" --project-domain Default "$WRITER_ROLE" || true
+                # Tags only added : a service is turned off by hand (openstack project unset --tag)
+                for environment_service in $(printf '%s' "$environment_services" | tr ',' ' '); do
+                    openstack project set --domain Default --tag "$environment_service" "$environment_name"
+                done
+            done < "$KEYCLOAK_ENVIRONMENTS_FILE"
+        else
+            echo "WARNING: Keycloak groups not read, environments not synced (run the bootstrap again)." >&2
+        fi
+        rm -f "$KEYCLOAK_ENVIRONMENTS_FILE"
+    else
+        echo "Remote Keycloak : create the environments by hand (project + group of the same name, tags rawdata, airflow, apps)."
+    fi
+
+    # Whitelist of the mapping : the exact names of the environments (projects tagged rawdata)
+    ENVIRONMENTS_JSON=""
+    for environment_name in $(openstack project list --domain Default --tags rawdata -f value -c Name); do
+        if ! printf '%s' "$environment_name" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' || [ ${#environment_name} -lt 3 ] || [ ${#environment_name} -gt 50 ]; then
+            echo "WARNING: environment '$environment_name' left out of the mapping : invalid name" >&2
+            continue
+        fi
+        case "$environment_name" in
+            *name*)
+                echo "WARNING: environment '$environment_name' left out of the mapping : 'name' inside" >&2
+                continue
+                ;;
+        esac
+        ENVIRONMENTS_JSON="$ENVIRONMENTS_JSON${ENVIRONMENTS_JSON:+, }\"$environment_name\""
+    done
+    echo "Environments of the mapping: [ $ENVIRONMENTS_JSON ]"
+
     # Mapping : Keycloak identity -> ephemeral Keystone user, with a dedicated
     # auto-provisioned project named after the username ({0}) on which the user
     # gets FEDERATED_ROLE (bucket_owner). Keystone creates the project on first
@@ -263,13 +415,14 @@ if [ "$FEDERATION_ENABLED_LC" = "true" ]; then
     #    original (lowercase) name, so it is HTTP_OIDC_groups, NOT _GROUPS, the
     #    same way remote_id_attribute uses HTTP_OIDC_iss (lowercase).
     #  - HTTP_OIDC_groups again ({1}, entries with any_one_of are not counted) :
-    #    the groups named SHARED_GROUP_PREFIX* become the Keystone groups of the
-    #    same name in Default, so the user gets the roles of these groups (shared
-    #    projects). Recomputed at each login, a Keystone group that does not exist
-    #    is ignored. The prefix filter keeps a Keycloak group from taking the roles
-    #    of another Keystone group of Default. Names containing "name" are left
-    #    out : Keystone would read them as a JSON group and refuse the login.
-    #    Several groups arrive as "a;b" (OIDCClaimDelimiter ";" in init-keystone.sh).
+    #    the groups that are environments become the Keystone groups of the same
+    #    name in Default, so the user gets the roles of these groups (projects of
+    #    the environments). Recomputed at each login. The whitelist (exact names of
+    #    the environments, rewritten at each bootstrap) keeps a Keycloak group from
+    #    taking the roles of another Keystone group of Default. Names containing
+    #    "name" are left out : Keystone would read them as a JSON group and refuse
+    #    the login. Several groups arrive as "a;b" (OIDCClaimDelimiter ";" in
+    #    init-keystone.sh).
     MAPPING_ID="${KEYCLOAK_IDP_ID}_mapping"
     MAPPING_FILE="$(mktemp)"
     cat > "$MAPPING_FILE" <<MAP
@@ -303,8 +456,7 @@ if [ "$FEDERATION_ENABLED_LC" = "true" ]; then
       },
       {
         "type": "HTTP_OIDC_groups",
-        "whitelist": [ "^${SHARED_GROUP_PREFIX}(?!.*name)" ],
-        "regex": true
+        "whitelist": [ $ENVIRONMENTS_JSON ]
       }
     ]
   }
@@ -344,91 +496,6 @@ except urllib.error.HTTPError as e:
 PY
     fi
 
-    # Shared groups : every Keycloak group named SHARED_GROUP_PREFIX* gets a Keystone
-    # project and a Keystone group of the same name in Default (local and federated
-    # users can be mixed), the group having WRITER_ROLE on the project. The mapping
-    # above puts the federated users in these groups at each login ; local users are
-    # added by hand (openstack group add user). Read with the admin account of the
-    # bundled Keycloak : with a remote Keycloak, create them by hand. Nothing is ever
-    # removed : a group deleted in Keycloak keeps its Keystone group, project and data.
-    DEPLOY_KEYCLOAK_LC=$(printf '%s' "$DEPLOY_KEYCLOAK" | tr '[:upper:]' '[:lower:]')
-    if [ "$DEPLOY_KEYCLOAK_LC" = "true" ]; then
-        echo
-        echo "Syncing the Keycloak groups '${SHARED_GROUP_PREFIX}*' to Keystone"
-        SHARED_GROUPS_FILE="$(mktemp)"
-        if KEYCLOAK_ADMIN_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" python3 - "$KEYCLOAK_URL" "$KEYCLOAK_REALM" "$KEYCLOAK_ADMIN" "$SHARED_GROUP_PREFIX" > "$SHARED_GROUPS_FILE" <<'PY'
-import json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
-keycloak_url, realm, admin, prefix = sys.argv[1:5]
-keycloak_url = keycloak_url.rstrip("/")
-
-# Admin token of the master realm (admin-cli). Keycloak may still be starting : retry 2.5 min.
-token_request = urllib.request.Request(
-    "%s/realms/master/protocol/openid-connect/token" % keycloak_url,
-    data=urllib.parse.urlencode({
-        "grant_type": "password",
-        "client_id": "admin-cli",
-        "username": admin,
-        "password": os.environ["KEYCLOAK_ADMIN_PASSWORD"],
-    }).encode())
-token = None
-for attempt in range(30):
-    try:
-        with urllib.request.urlopen(token_request, timeout=10) as response:
-            token = json.load(response)["access_token"]
-        break
-    except urllib.error.HTTPError as e:
-        sys.stderr.write("Keycloak refused the admin login: HTTP %s\n" % e.code)
-        sys.exit(1)
-    except (urllib.error.URLError, OSError) as e:
-        sys.stderr.write("Keycloak unavailable (%s), retrying in 5s...\n" % e)
-        time.sleep(5)
-if token is None:
-    sys.exit(1)
-
-# Top-level groups of the realm, 100 per page. A name is kept if it is also a valid
-# Airflow team name (3-50 lowercase letters, digits, "-", "_", no "__") and has no
-# "name" inside (refused by the Keystone mapping, see above).
-valid_name = re.compile(r"^[a-z0-9_-]{3,50}$")
-first = 0
-while True:
-    query = urllib.parse.urlencode({"first": first, "max": 100, "briefRepresentation": "true"})
-    request = urllib.request.Request(
-        "%s/admin/realms/%s/groups?%s" % (keycloak_url, realm, query),
-        headers={"Authorization": "Bearer " + token})
-    with urllib.request.urlopen(request, timeout=10) as response:
-        page = json.load(response)
-    for group in page:
-        name = group["name"]
-        if not name.startswith(prefix):
-            continue
-        if valid_name.match(name) and "__" not in name and "name" not in name:
-            print(name)
-        else:
-            sys.stderr.write("Skipped Keycloak group '%s' : invalid name\n" % name)
-    if len(page) < 100:
-        break
-    first += 100
-PY
-        then
-            for group_name in $(cat "$SHARED_GROUPS_FILE"); do
-                if ! openstack project show --domain Default "$group_name" >/dev/null 2>&1; then
-                    echo "Creating shared project: $group_name"
-                    openstack project create --domain Default --description "Shared project of the group $group_name" "$group_name" >/dev/null
-                fi
-                if ! openstack group show --domain Default "$group_name" >/dev/null 2>&1; then
-                    echo "Creating group: $group_name"
-                    openstack group create --domain Default --description "Synced from the Keycloak group $group_name" "$group_name" >/dev/null
-                fi
-                openstack role add --group "$group_name" --group-domain Default --project "$group_name" --project-domain Default "$WRITER_ROLE" || true
-            done
-        else
-            echo "WARNING: Keycloak groups not read, shared groups not synced (run the bootstrap again)." >&2
-        fi
-        rm -f "$SHARED_GROUPS_FILE"
-    else
-        echo "Remote Keycloak : create the Keystone groups and projects '${SHARED_GROUP_PREFIX}*' by hand."
-    fi
-
     echo
     echo "Federation summary:"
     openstack identity provider show "$KEYCLOAK_IDP_ID"
@@ -437,11 +504,19 @@ fi
 
 # ---------------------------------------------------------------------------
 # Airflow (shared, multi-team) : admin account and service account.
-# The teams are the shared groups SHARED_GROUP_PREFIX* of Default (synced from
-# Keycloak above, or created by hand) that have a project of the same name. The
-# service account gets WRITER_ROLE on the Airflow project (shared DAGs) and on
-# every team project (DAGs and logs of the team). The line AIRFLOW_TEAMS=... of
-# this log is read by the -r of start.sh to declare one DAG bundle per team.
+# The teams are the environments with the service airflow (projects of Default
+# tagged rawdata and airflow, synced from Keycloak above or tagged by hand). The
+# service account gets WRITER_ROLE on the Airflow project only (shared DAGs).
+# On a team project it gets no role : the container "dags" of the team (DAGs,
+# and task logs in dags/logs/) is opened to it by a Swift ACL, so its password
+# (seen by the code of every team) never opens the data of an environment.
+# The admin token sets the ACL : role admin = reseller admin of Swift
+# (reseller_admin_role), it reaches every Swift account. The line
+# AIRFLOW_TEAMS=<team>:<project id> ... of this log is read by the -r of
+# start.sh to declare one DAG bundle per team.
+# Teams of the former prefix model (airflow-*) : the service account keeps its
+# member role there (never removed by this script) ; to remove it by hand :
+# openstack role remove --project <project> --user <AIRFLOW_SWIFT_USER> member
 # ---------------------------------------------------------------------------
 echo
 echo "Ensuring Airflow admin user '$AIRFLOW_ADMIN'"
@@ -457,19 +532,72 @@ ensure_user "$AIRFLOW_SWIFT_USER" "$AIRFLOW_SWIFT_PASSWORD"
 openstack user set --password "$AIRFLOW_SWIFT_PASSWORD" "$AIRFLOW_SWIFT_USER"
 openstack role add --project "$AIRFLOW_SWIFT_PROJECT" --project-domain Default --user "$AIRFLOW_SWIFT_USER" --user-domain Default "$WRITER_ROLE" || true
 
+AIRFLOW_SWIFT_PROJECT_ID="$(openstack project show --domain Default -f value -c id "$AIRFLOW_SWIFT_PROJECT")"
+AIRFLOW_SWIFT_USER_ID="$(openstack user show --domain Default -f value -c id "$AIRFLOW_SWIFT_USER")"
+# Template of the internal Swift endpoint (.../v1/AUTH_$(tenant_id)s) and admin token, for the ACLs
+SWIFT_INTERNAL_TEMPLATE="$(openstack endpoint list --service "$SWIFT_SERVICE_ID" --interface internal -f value -c URL | head -n 1)"
+ADMIN_TOKEN="$(openstack token issue -f value -c id)"
+
 AIRFLOW_TEAMS=""
-for group_name in $(openstack group list --domain Default -f value -c Name | grep "^$SHARED_GROUP_PREFIX" || true); do
-    # Valid Airflow team name (3-50 lowercase letters, digits, "-", "_", no "__"), no "name" inside (see the mapping)
-    if ! printf '%s' "$group_name" | grep -Eq '^[a-z0-9_-]{3,50}$' || printf '%s' "$group_name" | grep -q -e '__' -e 'name'; then
-        echo "WARNING: group '$group_name' is not an Airflow team : invalid name" >&2
+for team_line in $(openstack project list --domain Default --tags rawdata,airflow -f value -c ID -c Name | awk '{print $2 ":" $1}'); do
+    team_name="${team_line%%:*}"
+    team_project_id="${team_line#*:}"
+    # Same rule as the environments (Airflow team name, DNS label, no "name")
+    if ! printf '%s' "$team_name" | grep -Eq '^[a-z0-9]+(-[a-z0-9]+)*$' || [ ${#team_name} -lt 3 ] || [ ${#team_name} -gt 50 ]; then
+        echo "WARNING: environment '$team_name' is not an Airflow team : invalid name" >&2
         continue
     fi
-    if ! openstack project show --domain Default "$group_name" >/dev/null 2>&1; then
-        echo "WARNING: group '$group_name' is not an Airflow team : no project of the same name" >&2
-        continue
+    case "$team_name" in
+        *name*|shared)
+            echo "WARNING: environment '$team_name' is not an Airflow team : 'name' inside, or 'shared' (bundle of the shared DAGs)" >&2
+            continue
+            ;;
+    esac
+
+    # Container dags of the team : created if missing, the service account added to its ACLs
+    # (read : DAGs, write : task logs). The other entries of the ACLs are kept.
+    if python3 - "$ADMIN_TOKEN" "$SWIFT_INTERNAL_TEMPLATE" "$team_project_id" "$AIRFLOW_SWIFT_PROJECT_ID:$AIRFLOW_SWIFT_USER_ID" <<'PY'
+import sys, urllib.error, urllib.request
+token, url_template, project_id, grantee = sys.argv[1:5]
+container_url = url_template.replace("$(tenant_id)s", project_id).replace("$(project_id)s", project_id).rstrip("/") + "/dags"
+
+def call(method, headers):
+    request = urllib.request.Request(container_url, method=method, headers=dict(headers, **{"X-Auth-Token": token}))
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.headers
+
+try:
+    current = call("HEAD", {})
+    container_exists = True
+except urllib.error.HTTPError as e:
+    if e.code != 404:
+        sys.stderr.write("Container %s : HTTP %s\n" % (container_url, e.code))
+        sys.exit(1)
+    current = {}
+    container_exists = False
+
+new_acls = {}
+for acl in ("X-Container-Read", "X-Container-Write"):
+    entries = [entry.strip() for entry in (current.get(acl) or "").split(",") if entry.strip()]
+    if grantee not in entries:
+        new_acls[acl] = ",".join(entries + [grantee])
+
+try:
+    if not container_exists:
+        call("PUT", new_acls)
+        print("Container dags created, opened to the Airflow service account")
+    elif new_acls:
+        call("POST", new_acls)
+        print("Container dags opened to the Airflow service account")
+except urllib.error.HTTPError as e:
+    sys.stderr.write("Container %s : HTTP %s\n" % (container_url, e.code))
+    sys.exit(1)
+PY
+    then
+        AIRFLOW_TEAMS="$AIRFLOW_TEAMS $team_name:$team_project_id"
+    else
+        echo "WARNING: environment '$team_name' is not an Airflow team : ACL of its container dags not set" >&2
     fi
-    openstack role add --project "$group_name" --project-domain Default --user "$AIRFLOW_SWIFT_USER" --user-domain Default "$WRITER_ROLE" || true
-    AIRFLOW_TEAMS="$AIRFLOW_TEAMS $group_name"
 done
 echo "AIRFLOW_TEAMS=$AIRFLOW_TEAMS"
 

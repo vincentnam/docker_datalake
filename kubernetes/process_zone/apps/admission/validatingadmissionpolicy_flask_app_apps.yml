@@ -1,0 +1,81 @@
+# Template rendered by the -r of start.sh (${KUBE_APPS_DOMAIN}).
+# Limits of the account flask-app (namespace datalake) on what it writes, checked by the API server itself :
+# Flask faces the internet, its rights on the cluster (rbac/) must not become a takeover of the cluster if it is
+# compromised. Applies to the requests of flask-app only (matchConditions), never to the other accounts.
+#  - a namespace it creates : named datalake-apps-<project id>, label datalake/apps-project = <project id>,
+#    Pod Security "restricted" enforced (no root, no host access for the images of the users)
+#  - everything else : only in a namespace that has the label datalake/apps-project
+#  - RoleBinding : only the role flask-app-apps, only to flask-app
+#  - Ingress : only hosts under the domain of the apps (never the domain of the data lake), no catch-all backend,
+#    no Traefik annotation but the entry point (no middleware of another namespace)
+#  - Service : ClusterIP only (no port opened on the machine)
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: flask-app-apps
+  labels:
+    app.kubernetes.io/name: flask-app
+    app.kubernetes.io/part-of: access-zone
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["namespaces", "services", "secrets", "persistentvolumeclaims", "resourcequotas", "limitranges"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "deployments/scale"]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["ingresses", "networkpolicies"]
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["rolebindings"]
+  matchConditions:
+    - name: flask-app-only
+      expression: "request.userInfo.username == 'system:serviceaccount:datalake:flask-app'"
+  validations:
+    - expression: >-
+        request.kind.kind != 'Namespace' ||
+        (has(object.metadata.labels) &&
+         'datalake/apps-project' in object.metadata.labels &&
+         object.metadata.name == 'datalake-apps-' + object.metadata.labels['datalake/apps-project'] &&
+         'pod-security.kubernetes.io/enforce' in object.metadata.labels &&
+         object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'restricted')
+      message: "flask-app only creates namespaces datalake-apps-<project id> with Pod Security restricted"
+    - expression: >-
+        request.kind.kind == 'Namespace' ||
+        (namespaceObject != null && has(namespaceObject.metadata.labels) &&
+         'datalake/apps-project' in namespaceObject.metadata.labels)
+      message: "flask-app only writes in the namespaces of the applications (label datalake/apps-project)"
+    - expression: >-
+        request.kind.kind != 'RoleBinding' ||
+        (object.roleRef.kind == 'ClusterRole' && object.roleRef.name == 'flask-app-apps' &&
+         has(object.subjects) &&
+         object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == 'flask-app' && s.namespace == 'datalake'))
+      message: "flask-app only gives the role flask-app-apps to itself"
+    - expression: >-
+        request.kind.kind != 'Ingress' ||
+        (!has(object.spec.defaultBackend) && has(object.spec.rules) &&
+         object.spec.rules.all(r, has(r.host) && r.host.endsWith('.${KUBE_APPS_DOMAIN}')) &&
+         (!has(object.metadata.annotations) ||
+          object.metadata.annotations.all(k, k == 'traefik.ingress.kubernetes.io/router.entrypoints')))
+      message: "flask-app only routes hosts of the domain of the applications"
+    - expression: "request.kind.kind != 'Service' || !has(object.spec.type) || object.spec.type == 'ClusterIP'"
+      message: "flask-app only creates ClusterIP Services"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: flask-app-apps
+  labels:
+    app.kubernetes.io/name: flask-app
+    app.kubernetes.io/part-of: access-zone
+spec:
+  policyName: flask-app-apps
+  validationActions: [Deny]

@@ -1,0 +1,24 @@
+# What Flask can do on the whole cluster for the applications : create the namespace of an environment the first
+# time one of its apps is created, then give itself the role flask-app-apps in it (RoleBinding).
+# Bounded by the ValidatingAdmissionPolicy flask-app-apps (admission/) : only namespaces datalake-apps-<project id>
+# with Pod Security "restricted", only RoleBindings of flask-app-apps to flask-app, only in these namespaces.
+# No update / patch on the namespaces : Flask can never add the label of the apps to an existing namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flask-app-apps-namespaces
+  labels:
+    app.kubernetes.io/name: flask-app
+    app.kubernetes.io/part-of: access-zone
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "create"]
+  # A RoleBinding can only give a role its author holds, or a role it has the right to "bind"
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["flask-app-apps"]
+    verbs: ["bind"]

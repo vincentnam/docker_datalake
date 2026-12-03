@@ -106,6 +106,15 @@ if [ "${DEPLOY_KEYCLOAK,,}" = "true" ]; then
   "enabled": true,
   "sslRequired": "none",
   "loginWithEmailAllowed": true,
+  "roles": {
+    "client": {
+      "$KEYCLOAK_CLIENT_ID": [
+        { "name": "rawdata", "description": "Environment of the data lake : Keystone project and group of the same name (Swift storage)" },
+        { "name": "airflow", "description": "Environment with the shared Airflow : team of the same name (needs rawdata)" },
+        { "name": "apps", "description": "Environment with web applications (needs rawdata)" }
+      ]
+    }
+  },
   "groups": [
     { "name": "$FEDERATED_GROUP" }
   ],

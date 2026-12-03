@@ -221,8 +221,8 @@ cat << EOF >> docker-compose_datalake.yml
       - FEDERATED_GROUP=$FEDERATED_GROUP
       - FEDERATED_PROJECT=$FEDERATED_PROJECT
       - FEDERATED_ROLE=$FEDERATED_ROLE
-      # --- Shared groups synced from the bundled Keycloak (Keystone group + project) ---
-      - SHARED_GROUP_PREFIX=$SHARED_GROUP_PREFIX
+      # --- Environments synced from the bundled Keycloak (roles of the client given to the groups) ---
+      - KEYCLOAK_CLIENT_ID=$KEYCLOAK_CLIENT_ID
       - DEPLOY_KEYCLOAK=$DEPLOY_KEYCLOAK
       - KEYCLOAK_URL=$KEYCLOAK_URL
       - KEYCLOAK_REALM=$KEYCLOAK_REALM

@@ -1,0 +1,39 @@
+# What Flask can do in the namespace of an environment (datalake-apps-<project id>) : create the apps (Deployment,
+# Service, Ingress, volume, Secret of the variables), start / stop them (replicas 1 / 0), read their pods (why an app
+# does not start), and set the rules of the namespace (quota, resources, network).
+# Never bound to the whole cluster : Flask binds it in each namespace it creates (RoleBinding flask-app-apps, allowed
+# by the verb "bind" of clusterrole_flask_app_apps_namespaces.yml). Its reads stay in the namespaces of the apps.
+# No delete : an app is stopped, never removed (removal later, with the --hard-reset option).
+# Secrets : create only, the variables of an app are never read back.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: flask-app-apps
+  labels:
+    app.kubernetes.io/name: flask-app
+    app.kubernetes.io/part-of: access-zone
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["services", "persistentvolumeclaims"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "create", "patch"]
+  - apiGroups: [""]
+    resources: ["resourcequotas", "limitranges"]
+    verbs: ["get", "create", "patch"]

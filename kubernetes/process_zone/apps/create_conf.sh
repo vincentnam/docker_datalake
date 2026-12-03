@@ -4,6 +4,21 @@
 export $(grep -v '^#' ./conf.env | sed 's/\r$//' | xargs)
 APPS_KUBE_PATH="./kubernetes/process_zone/apps"
 
+if [ -z "$KUBE_APPS_DOMAIN" ]; then
+  echo "Set the domain of the applications in conf.env file."
+  exit 1
+fi
+
+if [ -z "$KUBE_PUBLIC_PORT" ]; then
+  echo "Set the public port of Kubernetes in conf.env file."
+  exit 1
+fi
+
+if [ -z "$WEB_GUI_URL" ]; then
+  echo "Set the web GUI URL in conf.env file."
+  exit 1
+fi
+
 if [ -z "$APPS_QUOTA_CPU" ]; then
   echo "Set the CPU quota of the applications in conf.env file."
   exit 1
@@ -16,6 +31,16 @@ fi
 
 if [ -z "$APPS_QUOTA_PODS" ]; then
   echo "Set the maximum number of running applications in conf.env file."
+  exit 1
+fi
+
+if [ -z "$APPS_QUOTA_STORAGE" ]; then
+  echo "Set the storage quota of the applications in conf.env file."
+  exit 1
+fi
+
+if [ -z "$APPS_QUOTA_VOLUMES" ]; then
+  echo "Set the maximum number of volumes of the applications in conf.env file."
   exit 1
 fi
 
@@ -39,54 +64,47 @@ if [ -z "$APPS_MEMORY_LIMIT" ]; then
   exit 1
 fi
 
+# Public address of an app : <scheme>://<app>.<environment>.<KUBE_APPS_DOMAIN><port>, same scheme and port as the
+# web GUI (Traefik serves both). No port in the address for 80 and 443.
+APPS_PUBLIC_SCHEME="${WEB_GUI_URL%%://*}"
+APPS_PUBLIC_PORT=":$KUBE_PUBLIC_PORT"
+if [ "$KUBE_PUBLIC_PORT" = "80" ] || [ "$KUBE_PUBLIC_PORT" = "443" ]; then
+  APPS_PUBLIC_PORT=""
+fi
+
 mkdir -p $APPS_KUBE_PATH/volumes
 
 
 ###################################
-# APPLICATIONS QUOTA
+# APPLICATIONS SETTINGS (read by Flask)
 ###################################
-# Total of every running application of the namespace. A stopped app (0 replica) counts for nothing.
-# Above the quota, the pod of a started app is refused (kubectl -n datalake-apps get events).
-cat << EOF > $APPS_KUBE_PATH/volumes/resourcequota_apps.yml
+# Flask creates one namespace per environment (datalake-apps-<project id>) the first time one of its apps is created,
+# with these rules, written again at each new app (a change of conf.env applies at the next app of each environment) :
+#  - ResourceQuota : total of the running apps of the environment (a stopped app counts for nothing), volumes
+#  - LimitRange : resources of each container (Flask writes none in the pods, a container cannot ask for more)
+#  - NetworkPolicy : in from Traefik and from the apps of the environment ; out to the apps of the environment, the DNS
+#    and the public internet (private ranges refused, plus APPS_EGRESS_EXCEPT)
+cat << EOF > $APPS_KUBE_PATH/volumes/configmap_apps_settings.yml
 apiVersion: v1
-kind: ResourceQuota
+kind: ConfigMap
 metadata:
-  name: apps
-  namespace: datalake-apps
+  name: apps-settings
+  namespace: datalake
   labels:
-    app.kubernetes.io/name: apps
-    app.kubernetes.io/part-of: datalake-apps
-spec:
-  hard:
-    limits.cpu: "$APPS_QUOTA_CPU"
-    limits.memory: "$APPS_QUOTA_MEMORY"
-    pods: "$APPS_QUOTA_PODS"
-EOF
-
-
-###################################
-# APPLICATION RESOURCES
-###################################
-# Flask writes no resources in the pods : each container gets these values, and cannot ask for more.
-cat << EOF > $APPS_KUBE_PATH/volumes/limitrange_apps.yml
-apiVersion: v1
-kind: LimitRange
-metadata:
-  name: apps
-  namespace: datalake-apps
-  labels:
-    app.kubernetes.io/name: apps
-    app.kubernetes.io/part-of: datalake-apps
-spec:
-  limits:
-    - type: Container
-      defaultRequest:
-        cpu: "$APPS_CPU_REQUEST"
-        memory: "$APPS_MEMORY_REQUEST"
-      default:
-        cpu: "$APPS_CPU_LIMIT"
-        memory: "$APPS_MEMORY_LIMIT"
-      max:
-        cpu: "$APPS_CPU_LIMIT"
-        memory: "$APPS_MEMORY_LIMIT"
+    app.kubernetes.io/name: flask-app
+    app.kubernetes.io/part-of: access-zone
+data:
+  APPS_DOMAIN: "$KUBE_APPS_DOMAIN"
+  APPS_PUBLIC_SCHEME: "$APPS_PUBLIC_SCHEME"
+  APPS_PUBLIC_PORT: "$APPS_PUBLIC_PORT"
+  APPS_QUOTA_CPU: "$APPS_QUOTA_CPU"
+  APPS_QUOTA_MEMORY: "$APPS_QUOTA_MEMORY"
+  APPS_QUOTA_PODS: "$APPS_QUOTA_PODS"
+  APPS_QUOTA_STORAGE: "$APPS_QUOTA_STORAGE"
+  APPS_QUOTA_VOLUMES: "$APPS_QUOTA_VOLUMES"
+  APPS_CPU_REQUEST: "$APPS_CPU_REQUEST"
+  APPS_CPU_LIMIT: "$APPS_CPU_LIMIT"
+  APPS_MEMORY_REQUEST: "$APPS_MEMORY_REQUEST"
+  APPS_MEMORY_LIMIT: "$APPS_MEMORY_LIMIT"
+  APPS_EGRESS_EXCEPT: "$APPS_EGRESS_EXCEPT"
 EOF
