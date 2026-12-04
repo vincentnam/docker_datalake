@@ -18,6 +18,9 @@ GUI_PORT="${GUI_PORT:-8080}"
 CONFIG_FILE=/etc/rancher/k3s/config.yaml
 K3S_KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 
+# En root, pas de sudo (il peut ne pas être installé sur une machine root)
+if [[ $EUID -eq 0 ]]; then SUDO=""; else SUDO=sudo; fi
+
 # Résidus connus que k3s-uninstall.sh ne supprime pas
 RESIDUS_CONNUS=(/var/log/pods /var/log/containers /usr/libexec/kubernetes)
 
@@ -40,17 +43,18 @@ attendre() {
 }
 
 # inventaire <fichier> : liste triée de tout le système de fichiers racine
+# Dossiers personnels exclus (/home, /root) : inventaires, ~/.kube et cache kubectl y vivent
 inventaire() {
-  { sudo find / -xdev \
-      -path /proc -prune -o -path /home -prune -o -path /mnt -prune -o \
+  { $SUDO find / -xdev \
+      -path /proc -prune -o -path /home -prune -o -path /root -prune -o -path /mnt -prune -o \
       -path /var/log/journal -prune -o -path '*systemd-private*' -prune -o \
       -print 2>/dev/null || true; } | sort > "$1"
 }
 
 # ---------------------------------------------------------------- vérifications
 preflight() {
-  [[ $EUID -ne 0 ]] || die "Lance le script avec ton utilisateur : il appelle sudo lui-même."
-  command -v curl >/dev/null || die "curl manquant : sudo apt install curl"
+  [[ -z "$SUDO" ]] || command -v sudo >/dev/null || die "sudo manquant : lance le script en root"
+  command -v curl >/dev/null || die "curl manquant : apt install curl"
 
   if grep -qi microsoft /proc/version && ! grep -qi wsl2 /proc/version; then
     die "WSL1 détecté : k3s nécessite WSL2."
@@ -62,9 +66,9 @@ preflight() {
     die "k3s semble déjà installé : lance d'abord './k3s-lab.sh uninstall'."
   fi
 
-  if sudo ss -ltnH 'sport = :80 or sport = :443' | grep -q .; then
+  if $SUDO ss -ltnH 'sport = :80 or sport = :443' | grep -q .; then
     warn "Les ports 80/443 sont déjà utilisés : Traefik ne pourra pas les prendre."
-    sudo ss -ltnp 'sport = :80 or sport = :443' || true
+    $SUDO ss -ltnp 'sport = :80 or sport = :443' || true
   fi
 }
 
@@ -78,15 +82,16 @@ cmd_install() {
   ok "Inventaire : $INV_DIR/avant.txt ($(wc -l < "$INV_DIR/avant.txt") entrées)"
 
   info "Écriture de $CONFIG_FILE"
-  sudo mkdir -p "$(dirname "$CONFIG_FILE")"
-  sudo tee "$CONFIG_FILE" >/dev/null <<'EOF'
+  $SUDO mkdir -p "$(dirname "$CONFIG_FILE")"
+  $SUDO tee "$CONFIG_FILE" >/dev/null <<'EOF'
 write-kubeconfig-mode: "0644"   # pratique en test, à retirer en prod
 cluster-init: true              # etcd embarqué, comme en prod
 secrets-encryption: true        # Secrets chiffrés au repos
 EOF
 
   info "Installation de k3s $K3S_VERSION…"
-  curl -sfL https://get.k3s.io | sudo INSTALL_K3S_VERSION="$K3S_VERSION" sh -
+  # env : une affectation VAR=x après un $SUDO vide ne serait pas reconnue par bash
+  curl -sfL https://get.k3s.io | $SUDO env INSTALL_K3S_VERSION="$K3S_VERSION" sh -
 
   info "Attente de l'API et du nœud…"
   attendre "API k3s joignable" 180 test -r "$K3S_KUBECONFIG"
@@ -194,7 +199,7 @@ cmd_uninstall() {
   [[ -x /usr/local/bin/k3s-uninstall.sh ]] || die "k3s-uninstall.sh introuvable : k3s n'est pas installé ?"
 
   info "Désinstallation de k3s…"
-  sudo /usr/local/bin/k3s-uninstall.sh
+  $SUDO /usr/local/bin/k3s-uninstall.sh
 
   info "Nettoyage des résidus connus…"
   for p in "${RESIDUS_CONNUS[@]}"; do
@@ -202,7 +207,7 @@ cmd_uninstall() {
     if [[ -f "$INV_DIR/avant.txt" ]] && grep -qx "$p" "$INV_DIR/avant.txt"; then
       warn "$p existait avant k3s : conservé"
     else
-      sudo rm -rf "$p" && ok "Supprimé : $p"
+      $SUDO rm -rf "$p" && ok "Supprimé : $p"
     fi
   done
 
@@ -239,7 +244,7 @@ cmd_verifier() {
   fi
 
   local n
-  n=$(sudo iptables-save 2>/dev/null | grep -ciE 'kube|cni|flannel' || true)
+  n=$($SUDO iptables-save 2>/dev/null | grep -ciE 'kube|cni|flannel' || true)
   if (( n > 0 )); then
     propre=0; warn "$n règles iptables liées à k3s restantes"
   else
