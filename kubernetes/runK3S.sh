@@ -18,6 +18,10 @@ GUI_PORT="${GUI_PORT:-8080}"
 CONFIG_FILE=/etc/rancher/k3s/config.yaml
 K3S_KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 
+# Chemin de Headlamp derrière Traefik, sur le même port que le datalake (KUBE_PUBLIC_PORT) :
+# nom explicite pour qu'on ne le prenne pas pour une page utilisateur
+GUI_PATH=/admin-headlamp-nouser
+
 # En root, pas de sudo (il peut ne pas être installé sur une machine root)
 if [[ $EUID -eq 0 ]]; then SUDO=""; else SUDO=sudo; fi
 
@@ -133,7 +137,9 @@ installer_gui() {
   # Le chart crée lui-même le compte 'headlamp' et sa ClusterRoleBinding 'headlamp-admin'
   # (cluster-admin) : ne pas créer d'objets portant ces noms à la main.
   # En prod : clusterRoleBinding.create: false dans valuesContent + OIDC Keycloak.
-  K apply -f - >/dev/null <<'EOF'
+  # baseURL : Headlamp servi sous $GUI_PATH, l'Ingress l'expose sur le port HTTP de Traefik.
+  # Traefik essaie les règles les plus longues d'abord : $GUI_PATH passe avant le "/" de ingress_datalake.yml.
+  K apply -f - >/dev/null <<EOF
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -143,6 +149,27 @@ spec:
   repo: https://kubernetes-sigs.github.io/headlamp/
   chart: headlamp
   targetNamespace: kube-system
+  valuesContent: |-
+    config:
+      baseURL: $GUI_PATH
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: headlamp
+  namespace: kube-system
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+spec:
+  rules:
+    - http:
+        paths:
+          - path: $GUI_PATH
+            pathType: Prefix
+            backend:
+              service:
+                name: headlamp
+                port: {number: 80}
 EOF
 
   attendre "job helm-install-headlamp créé" 120 K -n kube-system get job helm-install-headlamp
@@ -164,7 +191,13 @@ cmd_gui() {
   echo
   K -n kube-system create token headlamp
   echo
-  info "Interface : http://localhost:$GUI_PORT  (Ctrl+C pour arrêter)"
+  # Port HTTP de Traefik : 80 par défaut, KUBE_PUBLIC_PORT une fois traefik_config.yml appliqué par start.sh -r
+  local port
+  port=$(K -n kube-system get svc traefik -o jsonpath='{.spec.ports[?(@.name=="web")].port}')
+  port=${port:-80}
+
+  info "Interface : http://<IP de la machine>:$port$GUI_PATH/"
+  info "Si le port de la machine n'est pas joignable (WSL, VPN) : http://localhost:$GUI_PORT$GUI_PATH/  (Ctrl+C pour arrêter)"
   exec kubectl --kubeconfig "$K3S_KUBECONFIG" -n kube-system \
     port-forward svc/headlamp "$GUI_PORT":80
 }
