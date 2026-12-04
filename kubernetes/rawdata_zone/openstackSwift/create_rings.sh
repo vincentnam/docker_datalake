@@ -7,6 +7,12 @@ OPENSTACKSWIFT_KUBE_PATH="./kubernetes/rawdata_zone/openstackSwift"
 RINGS_WORK_PATH="/tmp/swift_rings"
 SWIFT_IMAGE="swift-base:2.30.0"
 
+# As root, no sudo : it may not be installed on a machine used as root
+SUDO="sudo"
+if [ "$EUID" -eq 0 ]; then
+  SUDO=""
+fi
+
 if [ -z "$NB_STORAGE_NODE" ]; then
   echo "Set the number of storage nodes in conf.env file."
   exit 1
@@ -27,7 +33,7 @@ if [ -z "$SWIFT_MIN_PART_HOURS" ]; then
   exit 1
 fi
 
-if ! sudo docker image inspect $SWIFT_IMAGE >/dev/null 2>&1; then
+if ! $SUDO docker image inspect $SWIFT_IMAGE >/dev/null 2>&1; then
   echo "Error: image $SWIFT_IMAGE not found. Please run start.sh with -b first."
   exit 1
 fi
@@ -42,7 +48,7 @@ fi
 WEIGHT=$(echo "$NODE_STORAGE_SIZE" | tr -dc '0-9')
 
 # swift-ring-builder runs in the Swift image, on the files of RINGS_WORK_PATH
-RING_BUILDER="sudo docker run --rm --user $(id -u):$(id -g) -v $RINGS_WORK_PATH:/rings -w /rings $SWIFT_IMAGE swift-ring-builder"
+RING_BUILDER="$SUDO docker run --rm --user $(id -u):$(id -g) -v $RINGS_WORK_PATH:/rings -w /rings $SWIFT_IMAGE swift-ring-builder"
 
 rm -rf $RINGS_WORK_PATH
 mkdir -p $RINGS_WORK_PATH

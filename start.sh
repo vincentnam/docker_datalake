@@ -31,6 +31,18 @@ fi
 
 
 
+# ==================== SUDO ====================
+# As root, no sudo : it may not be installed on a machine used as root
+SUDO="sudo"
+if [ "$EUID" -eq 0 ]; then
+  SUDO=""
+fi
+
+if [ -n "$SUDO" ] && ! command -v sudo >/dev/null 2>&1; then
+  echo "Error: sudo is not installed : run the script as root."
+  exit 1
+fi
+
 # ==================== CONFIGURATION PATHS ====================
 OPENSTACKSWIFT_PATH="./rawdata_zone/openstackSwift"
 OPENSTACKKEYSTONE_PATH="./rawdata_zone/openstackKeystone"
@@ -44,15 +56,15 @@ COMPOSE_FILE="docker-compose_datalake.yml"
 # ==================== CLEANUP FUNCTIONS ====================
 cleanup_function() {
   echo "Cleaning up containers before exiting..."
-  sudo docker compose -f "$COMPOSE_FILE" down --remove-orphans 2>/dev/null || true
+  $SUDO docker compose -f "$COMPOSE_FILE" down --remove-orphans 2>/dev/null || true
   # TODO: ADD LOSETUP CLEAN (Multiple deployment create multiple loop dev even if truncate file are deleted)
   exit 0
 }
 
 hard_clean() {
   echo "Performing hard clean (full reset)..."
-  sudo docker compose -f "$COMPOSE_FILE" down --remove-orphans -v 2>/dev/null || true
-  sudo rm -rf ./rawdata_zone/openstackSwift/data \
+  $SUDO docker compose -f "$COMPOSE_FILE" down --remove-orphans -v 2>/dev/null || true
+  $SUDO rm -rf ./rawdata_zone/openstackSwift/data \
              ./process_zone/jupyter/jupyterhub-data \
              "$COMPOSE_FILE" .env
   echo "Hard clean completed. Ready for fresh start."
@@ -151,14 +163,14 @@ if [ "$PLATFORM" = "docker-compose" ]; then
   # Clean
   if [ "$CLEAN" = true ]; then
     echo "Cleaning containers..."
-    sudo docker compose -f "$COMPOSE_FILE" down --remove-orphans 2>/dev/null || true
+    $SUDO docker compose -f "$COMPOSE_FILE" down --remove-orphans 2>/dev/null || true
   fi
 
   # Force restart : every container of the data lake is restarted.
   # Same profiles as -r (and -t) : without them, compose ignores every service that belongs to a profile.
   if [ "$FORCE_RESTART" = true ]; then
     echo "Restarting containers..."
-    sudo docker compose -f "$COMPOSE_FILE" --profile datalake --profile debug restart
+    $SUDO docker compose -f "$COMPOSE_FILE" --profile datalake --profile debug restart
   fi
 
 
@@ -191,7 +203,7 @@ if [ "$PLATFORM" = "docker-compose" ]; then
     (cd "$OPENSTACKSWIFT_PATH" && ./init.sh) &
 
     # Build Jupyter base image
-    sudo docker build -t cors_base-notebook:latest -f "$JUPYTER_PATH/Dockerfile.jupyterserver" "$JUPYTER_PATH"
+    $SUDO docker build -t cors_base-notebook:latest -f "$JUPYTER_PATH/Dockerfile.jupyterserver" "$JUPYTER_PATH"
   fi
 
   # ==================== TEST MODE (Caddy) ====================
@@ -239,9 +251,9 @@ if [ "$PLATFORM" = "docker-compose" ]; then
     chmod -R 770 rawdata_zone/openstackKeystone/conf/etc/keystone/fernet-keys
     if [ "$TEST" = true ]; then
       export DOCKER_BUILDKIT=1
-      sudo docker compose -f "$COMPOSE_FILE" --profile datalake --profile debug up --build
+      $SUDO docker compose -f "$COMPOSE_FILE" --profile datalake --profile debug up --build
     else
-      sudo docker compose -f "$COMPOSE_FILE" --profile datalake up --build
+      $SUDO docker compose -f "$COMPOSE_FILE" --profile datalake up --build
     fi
   fi
 
@@ -368,27 +380,27 @@ elif [ "$PLATFORM" = "kubernetes" ]; then
     "$DISK_CONFIG_PATH/disk_creation.sh" --create --grow --apply --class airflow-postgres-disks --name airflow-postgres-0 --size "$AIRFLOW_POSTGRES_STORAGE_SIZE"
 
     # k3s does not see the Docker images : each image is imported after its build
-    sudo docker build -t swift-base:2.30.0 -f "$OPENSTACKSWIFT_PATH/Dockerfile.base" "$OPENSTACKSWIFT_PATH"
-    sudo docker save swift-base:2.30.0 | sudo k3s ctr images import -
+    $SUDO docker build -t swift-base:2.30.0 -f "$OPENSTACKSWIFT_PATH/Dockerfile.base" "$OPENSTACKSWIFT_PATH"
+    $SUDO docker save swift-base:2.30.0 | $SUDO k3s ctr images import -
 
     # Keystone image built by LOCI, like the docker-compose platform (KEYSTONE_TAG, see CONF.ENV VALUES)
-    # build.sh calls docker without sudo : run with sudo, like the other docker commands of this block
+    # build.sh calls docker without sudo : run with $SUDO, like the other docker commands of this block
     chmod +x "$OPENSTACKKEYSTONE_PATH/build.sh"
-    (cd "$OPENSTACKKEYSTONE_PATH" && sudo ./build.sh)
-    sudo docker save "keystone:$KEYSTONE_TAG" | sudo k3s ctr images import -
+    (cd "$OPENSTACKKEYSTONE_PATH" && $SUDO ./build.sh)
+    $SUDO docker save "keystone:$KEYSTONE_TAG" | $SUDO k3s ctr images import -
 
     # openstack client image of the bootstrap Job, tagged with the git commit (APP_TAG, like Flask and the web GUI)
-    sudo docker build -t "keystone-bootstrap:$APP_TAG" -f "$OPENSTACKKEYSTONE_PATH/Dockerfile.openstackClientBootstrap" "$OPENSTACKKEYSTONE_PATH"
-    sudo docker save "keystone-bootstrap:$APP_TAG" | sudo k3s ctr images import -
+    $SUDO docker build -t "keystone-bootstrap:$APP_TAG" -f "$OPENSTACKKEYSTONE_PATH/Dockerfile.openstackClientBootstrap" "$OPENSTACKKEYSTONE_PATH"
+    $SUDO docker save "keystone-bootstrap:$APP_TAG" | $SUDO k3s ctr images import -
 
-    sudo docker build -t "datalake-flask:$APP_TAG" -f "$ACCESS_ZONE_KUBE_PATH/flask/Dockerfile" "$REST_API_PATH"
-    sudo docker save "datalake-flask:$APP_TAG" | sudo k3s ctr images import -
+    $SUDO docker build -t "datalake-flask:$APP_TAG" -f "$ACCESS_ZONE_KUBE_PATH/flask/Dockerfile" "$REST_API_PATH"
+    $SUDO docker save "datalake-flask:$APP_TAG" | $SUDO k3s ctr images import -
 
-    sudo docker build -t "datalake-web-gui:$APP_TAG" -f "$ACCESS_ZONE_KUBE_PATH/web_gui/Dockerfile" \
+    $SUDO docker build -t "datalake-web-gui:$APP_TAG" -f "$ACCESS_ZONE_KUBE_PATH/web_gui/Dockerfile" \
       --build-arg "REACT_APP_FLASK_APP_URL=${REACT_APP_FLASK_APP_URL:-/api}" \
       --build-arg "REACT_APP_JUPYTERHUB_URL=${REACT_APP_JUPYTERHUB_URL:-}" \
       "$WEBGUI_PATH"
-    sudo docker save "datalake-web-gui:$APP_TAG" | sudo k3s ctr images import -
+    $SUDO docker save "datalake-web-gui:$APP_TAG" | $SUDO k3s ctr images import -
 
     "$OPENSTACKSWIFT_KUBE_PATH/create_conf.sh"
     "$OPENSTACKSWIFT_KUBE_PATH/create_rings.sh"
