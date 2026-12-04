@@ -143,8 +143,14 @@ DISCOVERY_DIR="$DISKS_ROOT/$STORAGE_CLASS"
 UNIT="local-disk-$STORAGE_CLASS-$NAME.service"
 
 # ==================== CHECKS ====================
+# As root, no sudo : it may not be installed on a machine used as root
+SUDO="sudo"
 if [ "$EUID" -eq 0 ]; then
-  echo "Error: run the script with your user, it calls sudo itself."
+  SUDO=""
+fi
+
+if [ -n "$SUDO" ] && ! command -v sudo >/dev/null 2>&1; then
+  echo "Error: sudo is not installed : run the script as root."
   exit 1
 fi
 
@@ -203,12 +209,12 @@ fi
 
 # ==================== REMOVE ====================
 if [ "$REMOVE" = true ]; then
-  if ! sudo test -e "$IMG"; then
+  if ! $SUDO test -e "$IMG"; then
     echo "Error: $IMG does not exist."
     exit 1
   fi
 
-  UUID=$(sudo blkid -p -o value -s UUID "$IMG" || true)
+  UUID=$($SUDO blkid -p -o value -s UUID "$IMG" || true)
   if [ -z "$UUID" ]; then
     echo "Error: no filesystem UUID found on $IMG"
     exit 1
@@ -223,17 +229,17 @@ if [ "$REMOVE" = true ]; then
   fi
 
   if mountpoint -q "$MNT"; then
-    if ! sudo umount "$MNT"; then
+    if ! $SUDO umount "$MNT"; then
       echo "Error: $MNT is in use (a Pod still uses it). Delete the Pod / PVC first."
       exit 1
     fi
   fi
-  sudo systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
-  sudo rm -f "/etc/systemd/system/$UNIT"
-  sudo systemctl daemon-reload
-  sudo losetup -j "$IMG" | cut -d: -f1 | xargs -r sudo losetup -d
-  sudo rm -f "$IMG"
-  sudo rmdir "$MNT" 2>/dev/null || true
+  $SUDO systemctl disable --now "$UNIT" >/dev/null 2>&1 || true
+  $SUDO rm -f "/etc/systemd/system/$UNIT"
+  $SUDO systemctl daemon-reload
+  $SUDO losetup -j "$IMG" | cut -d: -f1 | xargs -r $SUDO losetup -d
+  $SUDO rm -f "$IMG"
+  $SUDO rmdir "$MNT" 2>/dev/null || true
 
   echo "Disk $NAME removed."
   echo "Delete its PersistentVolume if it still exists : kubectl get pv, then kubectl delete pv <name>"
@@ -246,17 +252,17 @@ if [ "$CREATE" = true ]; then
   fi
 
   # fallocate really reserves the blocks (truncate reserves nothing)
-  if sudo test -e "$IMG"; then
+  if $SUDO test -e "$IMG"; then
     echo "Image already exists : $IMG, no fallocate."
   else
     echo "Reserving $SIZE : $IMG"
-    sudo mkdir -p "$IMG_DIR/$STORAGE_CLASS"
-    sudo fallocate -l "$SIZE" "$IMG"
-    sudo chmod 600 "$IMG"
+    $SUDO mkdir -p "$IMG_DIR/$STORAGE_CLASS"
+    $SUDO fallocate -l "$SIZE" "$IMG"
+    $SUDO chmod 600 "$IMG"
   fi
 
   # An existing filesystem is never formatted again
-  CURRENT_FS=$(sudo blkid -p -o value -s TYPE "$IMG" || true)
+  CURRENT_FS=$($SUDO blkid -p -o value -s TYPE "$IMG" || true)
   if [ -z "$CURRENT_FS" ]; then
     echo "Formatting $FS_TYPE..."
     if [ "$FS_TYPE" = "xfs" ]; then
@@ -264,7 +270,7 @@ if [ "$CREATE" = true ]; then
         echo "Error: mkfs.xfs is not installed (sudo apt install xfsprogs)."
         exit 1
       fi
-      sudo mkfs.xfs -q -L "${NAME:0:12}" "$IMG"
+      $SUDO mkfs.xfs -q -L "${NAME:0:12}" "$IMG"
     fi
     if [ "$FS_TYPE" = "ext4" ]; then
       if ! command -v mkfs.ext4 >/dev/null 2>&1; then
@@ -272,7 +278,7 @@ if [ "$CREATE" = true ]; then
         exit 1
       fi
       # -m 0 : no blocks kept for root on a data disk
-      sudo mkfs.ext4 -q -F -m 0 -L "${NAME:0:12}" "$IMG"
+      $SUDO mkfs.ext4 -q -F -m 0 -L "${NAME:0:12}" "$IMG"
     fi
   elif [ "$CURRENT_FS" = "$FS_TYPE" ]; then
     echo "Already formatted in $CURRENT_FS."
@@ -287,7 +293,7 @@ if [ "$CREATE" = true ]; then
   fi
 
   # The UUID is part of the mount path : the provisioner names the PV from it
-  UUID=$(sudo blkid -p -o value -s UUID "$IMG" || true)
+  UUID=$($SUDO blkid -p -o value -s UUID "$IMG" || true)
   if [ -z "$UUID" ]; then
     echo "Error: no filesystem UUID found on $IMG"
     exit 1
@@ -304,7 +310,7 @@ if [ "$CREATE" = true ]; then
   # direct-io avoids caching the data twice ; it may fail without blocking the mount (- prefix).
   # \$\$ becomes $$ in the file, which systemd gives to the shell as a plain $
   echo "Writing systemd unit $UNIT..."
-  sudo tee "/etc/systemd/system/$UNIT" >/dev/null << EOF
+  $SUDO tee "/etc/systemd/system/$UNIT" >/dev/null << EOF
 [Unit]
 Description=Local disk $NAME ($STORAGE_CLASS) : $IMG
 After=local-fs.target
@@ -324,13 +330,13 @@ ExecStopPost=-/bin/sh -c 'losetup -j $IMG | cut -d: -f1 | xargs -r losetup -d'
 [Install]
 WantedBy=multi-user.target
 EOF
-  sudo systemctl daemon-reload
-  sudo systemctl enable "$UNIT" >/dev/null 2>&1
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable "$UNIT" >/dev/null 2>&1
 
   if mountpoint -q "$MNT"; then
     echo "Already mounted : $MNT"
   else
-    sudo systemctl restart "$UNIT"
+    $SUDO systemctl restart "$UNIT"
   fi
   if ! mountpoint -q "$MNT"; then
     echo "Error: $MNT is not mounted, see : journalctl -u $UNIT"
@@ -339,7 +345,7 @@ EOF
 
   # Owner of the disk root, set once : no chown -R when the pods start
   if [ -n "${DISK_OWNER:-}" ]; then
-    sudo chown "$DISK_OWNER" "$MNT"
+    $SUDO chown "$DISK_OWNER" "$MNT"
     echo "Disk root owned by $DISK_OWNER"
   fi
 
@@ -349,12 +355,12 @@ fi
 
 # ==================== GROW ====================
 if [ "$GROW" = true ]; then
-  if ! sudo test -e "$IMG"; then
+  if ! $SUDO test -e "$IMG"; then
     echo "Error: $IMG does not exist (create it with -c)."
     exit 1
   fi
 
-  UUID=$(sudo blkid -p -o value -s UUID "$IMG" || true)
+  UUID=$($SUDO blkid -p -o value -s UUID "$IMG" || true)
   if [ -z "$UUID" ]; then
     echo "Error: no filesystem UUID found on $IMG"
     exit 1
@@ -367,7 +373,7 @@ if [ "$GROW" = true ]; then
   fi
 
   # The existing filesystem decides, not --filetype
-  CURRENT_FS=$(sudo blkid -p -o value -s TYPE "$IMG" || true)
+  CURRENT_FS=$($SUDO blkid -p -o value -s TYPE "$IMG" || true)
   if [ "$CURRENT_FS" = "xfs" ]; then
     if ! command -v xfs_growfs >/dev/null 2>&1; then
       echo "Error: xfs_growfs is not installed (sudo apt install xfsprogs)."
@@ -382,21 +388,21 @@ if [ "$GROW" = true ]; then
   fi
 
   # fallocate never shrinks : a smaller size changes nothing
-  SIZE_BEFORE=$(sudo stat -c %s "$IMG")
-  sudo fallocate -l "$SIZE" "$IMG"
-  SIZE_AFTER=$(sudo stat -c %s "$IMG")
+  SIZE_BEFORE=$($SUDO stat -c %s "$IMG")
+  $SUDO fallocate -l "$SIZE" "$IMG"
+  SIZE_AFTER=$($SUDO stat -c %s "$IMG")
 
   if [ "$SIZE_AFTER" -le "$SIZE_BEFORE" ]; then
     echo "Nothing to grow : $NAME is already $(numfmt --to=iec "$SIZE_BEFORE") (>= $SIZE)."
   else
     # The loop device reads the new size of its image, then the filesystem grows while mounted
-    LOOP_DEV=$(sudo losetup -j "$IMG" | cut -d: -f1 | head -n1)
-    sudo losetup -c "$LOOP_DEV"
+    LOOP_DEV=$($SUDO losetup -j "$IMG" | cut -d: -f1 | head -n1)
+    $SUDO losetup -c "$LOOP_DEV"
     if [ "$CURRENT_FS" = "xfs" ]; then
-      sudo xfs_growfs "$MNT" >/dev/null
+      $SUDO xfs_growfs "$MNT" >/dev/null
     fi
     if [ "$CURRENT_FS" = "ext4" ]; then
-      sudo resize2fs "$LOOP_DEV" >/dev/null
+      $SUDO resize2fs "$LOOP_DEV" >/dev/null
     fi
     echo "Disk $NAME ($CURRENT_FS) grown : $(numfmt --to=iec "$SIZE_BEFORE") -> $(numfmt --to=iec "$SIZE_AFTER")"
     echo "The PV still shows its old capacity : display only, not a limit."
@@ -431,10 +437,10 @@ if [ "$APPLY" = true ]; then
   fi
   kubectl -n kube-system rollout status daemonset/local-static-provisioner --timeout=180s
 
-  if ! sudo test -e "$IMG"; then
+  if ! $SUDO test -e "$IMG"; then
     echo "No disk $NAME yet : its PV will appear once the disk is created (-c)."
   else
-    UUID=$(sudo blkid -p -o value -s UUID "$IMG" || true)
+    UUID=$($SUDO blkid -p -o value -s UUID "$IMG" || true)
     if [ -z "$UUID" ]; then
       echo "Error: no filesystem UUID found on $IMG"
       exit 1
@@ -475,20 +481,20 @@ if [ "$INFO" = true ]; then
     printf '  %-10s %-5s %-8s %-8s %-8s %-4s %s\n' NAME TYPE IMAGE FS USED DIO MOUNT
     for INFO_IMG in "$IMG_DIR/$STORAGE_CLASS"/*.img; do
       INFO_NAME=$(basename "$INFO_IMG" .img)
-      INFO_SIZE=$(numfmt --to=iec "$(sudo stat -c %s "$INFO_IMG")")
-      INFO_TYPE=$(sudo blkid -p -o value -s TYPE "$INFO_IMG" || true)
+      INFO_SIZE=$(numfmt --to=iec "$($SUDO stat -c %s "$INFO_IMG")")
+      INFO_TYPE=$($SUDO blkid -p -o value -s TYPE "$INFO_IMG" || true)
       if [ -z "$INFO_TYPE" ]; then
         INFO_TYPE="-"
       fi
-      INFO_UUID=$(sudo blkid -p -o value -s UUID "$INFO_IMG" || true)
+      INFO_UUID=$($SUDO blkid -p -o value -s UUID "$INFO_IMG" || true)
       INFO_MNT="$DISCOVERY_DIR/$INFO_NAME-$INFO_UUID"
 
       if [ -n "$INFO_UUID" ] && mountpoint -q "$INFO_MNT"; then
         read -r INFO_FS INFO_USED < <(df -B1 --output=size,used "$INFO_MNT" | tail -n1)
         INFO_FS=$(numfmt --to=iec "$INFO_FS")
         INFO_USED=$(numfmt --to=iec "$INFO_USED")
-        INFO_LOOP=$(sudo losetup -j "$INFO_IMG" | cut -d: -f1 | head -n1)
-        INFO_DIO=$(sudo losetup -n -l -O DIO "$INFO_LOOP" | tr -d ' ')
+        INFO_LOOP=$($SUDO losetup -j "$INFO_IMG" | cut -d: -f1 | head -n1)
+        INFO_DIO=$($SUDO losetup -n -l -O DIO "$INFO_LOOP" | tr -d ' ')
         if [ "$INFO_DIO" = "1" ]; then
           INFO_DIO="on"
         else
