@@ -417,6 +417,11 @@ if [ "$APPLY" = true ]; then
     exit 1
   fi
 
+  if ! command -v envsubst >/dev/null 2>&1; then
+    echo "Error: envsubst is not installed (sudo apt install gettext-base)."
+    exit 1
+  fi
+
   if ! kubectl get nodes >/dev/null 2>&1; then
     echo "Error: no reachable cluster with KUBECONFIG=${KUBECONFIG:-}"
     exit 1
@@ -429,8 +434,9 @@ if [ "$APPLY" = true ]; then
   kubectl apply -f $DISK_CONFIG_PATH/storage_class_jupyterhub_disk.yml
   kubectl apply -f $DISK_CONFIG_PATH/storage_class_airflow_postgres_disk.yml
 
-  # The provisioner reads its ConfigMap only at start : restarted when a class is added
-  PROVISIONER_APPLY=$(kubectl apply -f $DISK_CONFIG_PATH/local_static_provisioner.yml)
+  # The provisioner looks for the mount points in DISKS_ROOT : its file is rendered with the value of disks.env.
+  # It reads its ConfigMap only at start : restarted when a class is added or DISKS_ROOT changes
+  PROVISIONER_APPLY=$(envsubst '${DISKS_ROOT}' < $DISK_CONFIG_PATH/local_static_provisioner.yml | kubectl apply -f -)
   echo "$PROVISIONER_APPLY"
   if echo "$PROVISIONER_APPLY" | grep -q "configmap/local-static-provisioner-config configured"; then
     kubectl -n kube-system rollout restart daemonset/local-static-provisioner

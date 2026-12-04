@@ -2,7 +2,10 @@
 #
 # Tourne sur chaque nœud (DaemonSet) et crée un PersistentVolume pour chaque point
 # de montage trouvé au PREMIER niveau du répertoire d'une classe (hostDir).
-# Les disques sont préparés sur l'hôte par disk_fallocate.sh.
+# Les disques sont préparés sur l'hôte par disk_creation.sh.
+#
+# Template rendu par disk_creation.sh -a : ${DISKS_ROOT} vient de disks.env (dossier des points de montage
+# sur l'hôte). Dans le conteneur, les disques restent vus sous /mnt/disks (mountDir).
 #
 # Adapté de helm/generated_examples/baremetal-default-storage.yaml :
 #  - namespace kube-system (composant de la plateforme, comme le local-path-provisioner de k3s)
@@ -34,27 +37,27 @@ data:
   # <classe> : où chercher les points de montage sur l'hôte (hostDir) et dans le conteneur (mountDir)
   storageClassMap: |
     swift-disks:
-      hostDir: /mnt/disks/swift-disks
+      hostDir: ${DISKS_ROOT}/swift-disks
       mountDir: /mnt/disks/swift-disks
       volumeMode: Filesystem
       accessMode: ReadWriteOnce
     mariadb-disks:
-      hostDir: /mnt/disks/mariadb-disks
+      hostDir: ${DISKS_ROOT}/mariadb-disks
       mountDir: /mnt/disks/mariadb-disks
       volumeMode: Filesystem
       accessMode: ReadWriteOnce
     keycloak-disks:
-      hostDir: /mnt/disks/keycloak-disks
+      hostDir: ${DISKS_ROOT}/keycloak-disks
       mountDir: /mnt/disks/keycloak-disks
       volumeMode: Filesystem
       accessMode: ReadWriteOnce
     jupyterhub-disks:
-      hostDir: /mnt/disks/jupyterhub-disks
+      hostDir: ${DISKS_ROOT}/jupyterhub-disks
       mountDir: /mnt/disks/jupyterhub-disks
       volumeMode: Filesystem
       accessMode: ReadWriteOnce
     airflow-postgres-disks:
-      hostDir: /mnt/disks/airflow-postgres-disks
+      hostDir: ${DISKS_ROOT}/airflow-postgres-disks
       mountDir: /mnt/disks/airflow-postgres-disks
       volumeMode: Filesystem
       accessMode: ReadWriteOnce
@@ -175,5 +178,5 @@ spec:
             path: /dev
         - name: local-disks
           hostPath:
-            path: /mnt/disks                  # parent de toutes les classes : /mnt/disks/<classe>/
+            path: ${DISKS_ROOT}                  # parent de toutes les classes : ${DISKS_ROOT}/<classe>/ sur l'hôte
             type: DirectoryOrCreate

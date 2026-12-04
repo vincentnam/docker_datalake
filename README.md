@@ -249,7 +249,7 @@ export KUBECONFIG="$PWD/k3s.yaml"
 | 'DISK_SIZE' | Default disk size, in 'fallocate' syntax: '10G' = 10 GiB, '10GB' = 10^9 bytes. | DISK_SIZE="10G" |
 | 'DISK_FS' | Filesystem of the Swift disks: xfs (recommended by Swift) or ext4. | DISK_FS="xfs" |
 | 'IMG_DIR' | Folder of the disk image files. Must be on a local ext4 or XFS filesystem, outside 'DISKS_ROOT', not on a Windows drive ('/mnt/c', ...). | IMG_DIR="/var/lib/local-disks" |
-| 'DISKS_ROOT' | Discovery root of the local static provisioner. Disks are mounted in 'DISKS_ROOT/STORAGE_CLASS/'. | DISKS_ROOT="/mnt/disks" |
+| 'DISKS_ROOT' | Discovery root of the local static provisioner. Disks are mounted in 'DISKS_ROOT/STORAGE_CLASS/' (mount points only, no space used). 'local_static_provisioner.yml' is rendered with it by 'disk_creation.sh -a'. | DISKS_ROOT="/mnt/disks" |
 | 'DISK_OWNER' | 'uid:gid' that owns the disk root. Empty means root. | DISK_OWNER="" |
 
 ## Usage
